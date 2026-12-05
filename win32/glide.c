@@ -1,8 +1,9 @@
 /* 3dfx Glide 2.x on OpenGL ES 3.
  *
  * The game's BRender driver (hardware_3dfx.bdd) talks to glide2x.dll. This file is that DLL:
- *  - triangles are batched and drawn with one shader that implements Glide's colour/alpha
- *    combine units, texture combine (one TMU), chroma key, alpha test, table fog and W/Z buffering
+ *  - the Glide render state and primitives become draw records in win32/glidedraw.c (no GL there);
+ *    this file draws them with one shader that implements Glide's colour/alpha combine units,
+ *    texture combine (one TMU), chroma key, alpha test and table fog
  *  - TMU memory is emulated as a byte array; textures are decoded to RGBA8 on first use and cached
  *    by (address, format, size, palette generation)
  *  - the frame is rendered into an FBO at a multiple of the game resolution, then scaled to the
@@ -12,15 +13,13 @@
 #include "win32.h"
 #include "../platform/plat.h"
 #include "../c2/widescreen.h"
+#include "glidedraw.h"
 
 /* ------------------------------------------------------------------ state */
 #define TMU_MEM (4u << 20)
-#define MAXV 65536
 #define VBO_BYTES (8u << 20)
 
-typedef struct { float x, y, z, r, g, b, ooz, a, oow, sow, tow, oow0; } GVtx;   /* first 12 floats of GrVertex */
-
-typedef struct { float x, y, d, oow, r, g, b, a, s, t, q, rawoow; } HVtx;   /* rawoow: the vertex's 1/w as the game gave it */
+typedef GdVtx HVtx;
 
 typedef struct {
     uint32_t addr; int fmt, small_lod, large_lod, aspect;
@@ -41,33 +40,15 @@ static struct {
     GLuint blit_prog, blit_vao, blit_vbo;
     GLuint lfbtex; uint16_t *lfbbuf; uint16_t *lfbfill;
     GLuint fogtex;
-    int color_fmt;
-    /* combine */
-    int cc_func, cc_fact, cc_local, cc_other, cc_inv;
-    int ac_func, ac_fact, ac_local, ac_other, ac_inv;
-    int tc_mode;                 /* 0 zero, 1 one, 2 texel */
-    float constant[4];
-    /* raster ops */
-    int blend_s, blend_d, blend_as, blend_ad;
-    int depth_mode, depth_func, depth_mask;
-    int alpha_func; float alpha_ref;
-    int cull;
-    int color_mask, alpha_mask;
-    int chroma_on; uint32_t chroma;
-    int fog_mode; float fog_color[3]; uint8_t fogtab[64]; int fog_dirty;
-    int filter_min, filter_mag, clamp_s, clamp_t, mipmap;
+    uint8_t fogtab[64]; int fog_dirty;
     /* textures */
     uint8_t *tmu;
     uint32_t pal[256]; uint32_t palgen;
     uint32_t src_addr; int src_fmt, src_small, src_large, src_aspect; int src_valid;
     TexEnt tc[NTEX]; uint32_t tick;
     TexEnt *cur;
-    /* batch */
-    HVtx v[MAXV]; int nv; GLenum prim;
     uint32_t frames;
-    int dirty;
-    uint32_t stw_hint;
-    int tri3d, in3d;
+    int in3d;
     size_t vbo_off;
     uint32_t st_draws, st_uploads, st_downloads, st_pal, st_tris;   /* per-second statistics */
     /* the render target is vw x gh game pixels, laid out by the Widescreen view (c2/widescreen.h) */
@@ -176,23 +157,8 @@ typedef struct { GLint scr, xf, cc, ccinv, ac, acinv, cnst, afunc, aref, chroma,
 static Loc L[2];
 #define U(p, n) ({ static GLint _l = -2; static GLuint _p; if (_l == -2 || _p != (p)) { _l = glGetUniformLocation(p, n); _p = (p); } _l; })
 
-/* ------------------------------------------------------------------ helpers */
-static void unpack_color(uint32_t c, float *out) {
-    float a, r, g, b;
-    switch (G.color_fmt) {
-    case 1: a = c >> 24; b = (c >> 16) & 255; g = (c >> 8) & 255; r = c & 255; break;   /* ABGR */
-    case 2: r = c >> 24; g = (c >> 16) & 255; b = (c >> 8) & 255; a = c & 255; break;   /* RGBA */
-    case 3: b = c >> 24; g = (c >> 16) & 255; r = (c >> 8) & 255; a = c & 255; break;   /* BGRA */
-    default: a = c >> 24; r = (c >> 16) & 255; g = (c >> 8) & 255; b = c & 255; break;  /* ARGB */
-    }
-    out[0] = r / 255.f; out[1] = g / 255.f; out[2] = b / 255.f; out[3] = a / 255.f;
-}
-
-static void flush(void);
 static void gs_reset(void);
-static void submit(void);
-/* record pending batch and draw everything recorded so far */
-static void sync_gl(void) { flush(); submit(); }
+static void sync_gl(void) { gd_sync(); }
 void glide_screenshot(const char *path);
 /* C2_PROF: log frame stages that take longer than 20 ms */
 static int prof = -1;
@@ -337,7 +303,7 @@ static TexEnt *tex_get(void) {
     }
     TexEnt *e = free_e ? free_e : lru;
     G.st_uploads++;
-    if (e->tex) submit();   /* recorded draws may still use the texture being replaced */
+    if (e->tex) gd_submit();   /* recorded draws may still use the texture being replaced */
     if (!e->tex) glGenTextures(1, &e->tex);
     e->addr = G.src_addr; e->fmt = G.src_fmt; e->large_lod = G.src_large; e->small_lod = G.src_small;
     e->aspect = G.src_aspect; e->palgen = G.palgen; e->last_use = G.tick;
@@ -362,16 +328,6 @@ static TexEnt *tex_get(void) {
 }
 
 /* ------------------------------------------------------------------ drawing */
-static const GLenum blendf_src[16] = { GL_ZERO, GL_SRC_ALPHA, GL_DST_COLOR, GL_DST_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA,
-    GL_ONE_MINUS_DST_COLOR, GL_ONE_MINUS_DST_ALPHA, GL_ZERO, GL_ZERO, GL_ZERO, GL_ZERO, GL_ZERO, GL_ZERO, GL_ZERO, GL_SRC_ALPHA_SATURATE };
-static const GLenum blendf_dst[16] = { GL_ZERO, GL_SRC_ALPHA, GL_SRC_COLOR, GL_DST_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA,
-    GL_ONE_MINUS_SRC_COLOR, GL_ONE_MINUS_DST_ALPHA, GL_ZERO, GL_ZERO, GL_ZERO, GL_ZERO, GL_ZERO, GL_ZERO, GL_ZERO, GL_ZERO };
-static const GLenum cmpf[8] = { GL_NEVER, GL_LESS, GL_EQUAL, GL_LEQUAL, GL_GREATER, GL_NOTEQUAL, GL_GEQUAL, GL_ALWAYS };
-
-static int uses_texture(void) {
-    return G.tc_mode == 2 && (G.cc_other == 1 || G.ac_other == 1 || G.cc_fact == 4 || G.cc_fact == 12 || G.ac_fact == 4 || G.ac_fact == 12);
-}
-
 /* GL state cache: mobile drivers are slow at redundant state changes, so only real changes are sent.
    gs_reset() must be called after code outside the batch path touches GL state. */
 static struct {
@@ -395,59 +351,15 @@ static void gs_reset(void) { GS.valid = 0; UC[0].valid = UC[1].valid = 0; }
 
 /* ---- recorded draws ----
    Mobile GL drivers stall when a vertex buffer is written while earlier draws may still read it, and
-   this game issues hundreds of small draws per frame. So draws are recorded (vertices + a snapshot of
-   the GL state they need) and submitted together: one buffer upload, then the draw calls. Anything
-   that must see the drawn pixels or replaces a GL object in use (clears, frame-buffer overlays,
-   texture replacement, read-backs, end of frame) submits first. */
-typedef struct {
-    int pi;
-    GLuint tex; GLint minf, magf, ws, wt; float tscale[2];
-    int tc, cc[5], ac[5], afunc, chroma, fog;
-    float cnst[4], aref, ckey[3], fogc[3], xf[2];
-    int blend; GLenum bs, bd, bas, bad;
-    int depth; GLenum dfunc; int dmask, cm, am;
-} DState;
-typedef struct { DState st; GLenum prim; int first, count; int backdrop; } Cmd;
-static Cmd *cmds; static int ncmds, capcmds;
-static HVtx *fverts; static int nfverts, capfverts;
-static void submit(void);
-
+   this game issues hundreds of small draws per frame. So draws are recorded (win32/glidedraw.c) and
+   submitted together: one buffer upload, then the draw calls. Anything that must see the drawn pixels
+   or replaces a GL object in use (clears, frame-buffer overlays, texture replacement, read-backs, end
+   of frame) submits first. */
 /* sampler parameters last set on each GL texture name */
 #define TPMAX 65536
 static GLint tp_min[TPMAX], tp_mag[TPMAX], tp_ws[TPMAX], tp_wt[TPMAX];
 
-static void snapshot(DState *d) {
-    memset(d, 0, sizeof *d);
-    int tc = G.tc_mode;
-    TexEnt *e = NULL;
-    if (tc == 2) { e = uses_texture() ? tex_get() : NULL; if (!e) tc = 0; }
-    d->tc = tc;
-    d->pi = (G.alpha_func != 7 || (G.chroma_on && tc == 2)) ? 1 : 0;
-    if (e) {
-        d->tex = e->tex;
-        int mx = e->w > e->h ? e->w : e->h;
-        d->tscale[0] = 1.0f / (256.0f * e->w / mx); d->tscale[1] = 1.0f / (256.0f * e->h / mx);
-        d->minf = G.filter_min ? GL_LINEAR : GL_NEAREST;
-        if (G.mipmap && e->small_lod > e->large_lod) d->minf = G.filter_min ? GL_LINEAR_MIPMAP_NEAREST : GL_NEAREST_MIPMAP_NEAREST;
-        d->magf = G.filter_mag ? GL_LINEAR : GL_NEAREST;
-        d->ws = G.clamp_s ? GL_CLAMP_TO_EDGE : GL_REPEAT; d->wt = G.clamp_t ? GL_CLAMP_TO_EDGE : GL_REPEAT;
-    }
-    int cc[5] = {G.cc_func, G.cc_fact, G.cc_local, G.cc_other, G.cc_inv}; memcpy(d->cc, cc, sizeof cc);
-    int ac[5] = {G.ac_func, G.ac_fact, G.ac_local, G.ac_other, G.ac_inv}; memcpy(d->ac, ac, sizeof ac);
-    memcpy(d->cnst, G.constant, sizeof d->cnst);
-    d->afunc = G.alpha_func; d->aref = G.alpha_ref;
-    d->chroma = G.chroma_on;
-    if (G.chroma_on) { float ck[4]; unpack_color(G.chroma, ck); memcpy(d->ckey, ck, 12); }
-    d->fog = G.fog_mode; memcpy(d->fogc, G.fog_color, 12);
-    d->blend = !(G.blend_s == 4 && G.blend_d == 0);
-    if (d->blend) { d->bs = blendf_src[G.blend_s & 15]; d->bd = blendf_dst[G.blend_d & 15]; d->bas = blendf_src[G.blend_as & 15]; d->bad = blendf_dst[G.blend_ad & 15]; }
-    d->depth = G.depth_mode != 0;
-    d->dfunc = cmpf[G.depth_func & 7];
-    d->dmask = G.depth_mode && G.depth_mask;
-    d->cm = G.color_mask; d->am = G.alpha_mask;
-}
-
-static void apply(const DState *d) {
+static void apply(const GdState *d) {
     if (!GS.valid) {
         glBindFramebuffer(GL_FRAMEBUFFER, G.fbo);
         glViewport(0, 0, G.fw, G.fh);
@@ -505,10 +417,15 @@ static void apply(const DState *d) {
     GS.valid = 1;
 }
 
+/* GL time is measured around the sink's calls (not nested: a texture upload may submit) */
+static int gl_timing;
+static uint64_t gl_t0;
+static void gl_time_begin(void) { if (!gl_timing++) gl_t0 = now_us(); }
+static void gl_time_end(void) { if (!--gl_timing) perf_gl_us += now_us() - gl_t0; }
+
 /* upload the recorded vertices once and issue the recorded draws */
-static void submit(void) {
-    if (!ncmds) return;
-    uint64_t t = now_us();
+static void sink_submit(const GdDraw *cmds, int ncmds, const GdVtx *verts, int nverts) {
+    gl_time_begin();
     if (!GS.valid) apply(&cmds[0].st);   /* binds the FBO, VAO and buffer */
     if (G.fog_dirty) {
         glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, G.fogtex);
@@ -516,45 +433,45 @@ static void submit(void) {
         glActiveTexture(GL_TEXTURE0);
         G.fog_dirty = 0;
     }
-    {   /* Backdrop draws refitted to the full width */
-        float k, off;
-        if (ws_fit_backdrop(&k, &off))
-            for (int i = 0; i < ncmds; i++) if (cmds[i].backdrop) { cmds[i].st.xf[0] = k; cmds[i].st.xf[1] = off; }
-    }
     glBindBuffer(GL_ARRAY_BUFFER, G.vbo);
-    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)nfverts * sizeof(HVtx), fverts, GL_STREAM_DRAW);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)nverts * sizeof(HVtx), verts, GL_STREAM_DRAW);
     for (int i = 0; i < ncmds; i++) {
         apply(&cmds[i].st);
         glDrawArrays(cmds[i].prim, cmds[i].first, cmds[i].count);
+        G.st_tris += cmds[i].count / 3;
     }
     G.st_draws += ncmds;
-    ncmds = 0; nfverts = 0;
-    perf_gl_us += now_us() - t;
+    gl_time_end();
+}
+
+/* the selected texture, decoded and uploaded if not cached */
+static int sink_texture(GdTexture *t) {
+    gl_time_begin();
+    TexEnt *e = tex_get();
+    gl_time_end();
+    if (!e) return 0;
+    t->tex = e->tex; t->w = e->w; t->h = e->h; t->mipmapped = e->small_lod > e->large_lod;
+    return 1;
 }
 
 static int race_dump;   /* C2_RACEDUMP: log every draw of one race frame */
-static void flush_(void);
-static void flush(void) {
-    if (!G.nv) return;
-    uint64_t t = now_us();
-    flush_();
-    perf_gl_us += now_us() - t;
-}
-static void flush_(void) {
+/* debug dumps of each batch as it is recorded */
+static void sink_recording(const GdVtx *v, int nv) {
+    const GdGlide *g = gd_glide();
     if (race_dump == 1) {
         float x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9, w0 = 1e9, w1 = -1e9;
-        for (int i = 0; i < G.nv; i++) { HVtx *v = &G.v[i]; if (v->x < x0) x0 = v->x; if (v->x > x1) x1 = v->x; if (v->y < y0) y0 = v->y; if (v->y > y1) y1 = v->y;
-            if (v->oow < w0) w0 = v->oow; if (v->oow > w1) w1 = v->oow; }
+        for (int i = 0; i < nv; i++) { const HVtx *p = &v[i]; if (p->x < x0) x0 = p->x; if (p->x > x1) x1 = p->x; if (p->y < y0) y0 = p->y; if (p->y > y1) y1 = p->y;
+            if (p->oow < w0) w0 = p->oow; if (p->oow > w1) w1 = p->oow; }
         static int seq;
         LOG("RD #%d n=%d prim=%x depth=%d/%d/%d blend=%d/%d/%d/%d tc=%d cc=%d/%d/%d/%d/%d ac=%d/%d/%d/%d/%d tex=%x fmt=%d lod=%d-%d asp=%d chroma=%d fog=%d afn=%d/%.0f bbox=%.0f,%.0f-%.0f,%.0f oow=%g..%g stw=%x rgba0=%.0f,%.0f,%.0f,%.0f",
-            seq, G.nv, G.prim, G.depth_mode, G.depth_func, G.depth_mask, G.blend_s, G.blend_d, G.blend_as, G.blend_ad, G.tc_mode,
-            G.cc_func, G.cc_fact, G.cc_local, G.cc_other, G.cc_inv, G.ac_func, G.ac_fact, G.ac_local, G.ac_other, G.ac_inv,
-            G.src_addr, G.src_fmt, G.src_large, G.src_small, G.src_aspect, G.chroma_on, G.fog_mode, G.alpha_func, G.alpha_ref,
-            x0, y0, x1, y1, w0, w1, G.stw_hint, G.v[0].r, G.v[0].g, G.v[0].b, G.v[0].a);
-        for (int i = 0; i < G.nv && i < 3; i++)
-            LOG("RD    v%d x=%.1f y=%.1f rgba=%.1f,%.1f,%.1f,%.1f oow=%g s=%g t=%g const=%.2f,%.2f,%.2f,%.2f", i, G.v[i].x, G.v[i].y, G.v[i].r, G.v[i].g, G.v[i].b, G.v[i].a, G.v[i].oow, G.v[i].s, G.v[i].t,
-                G.constant[0], G.constant[1], G.constant[2], G.constant[3]);
-        if (G.tc_mode == 2 && G.src_valid) {
+            seq, nv, g->prim, g->depth_mode, g->depth_func, g->depth_mask, g->blend_s, g->blend_d, g->blend_as, g->blend_ad, g->tc_mode,
+            g->cc_func, g->cc_fact, g->cc_local, g->cc_other, g->cc_inv, g->ac_func, g->ac_fact, g->ac_local, g->ac_other, g->ac_inv,
+            G.src_addr, G.src_fmt, G.src_large, G.src_small, G.src_aspect, g->chroma_on, g->fog_mode, g->alpha_func, g->alpha_ref,
+            x0, y0, x1, y1, w0, w1, g->stw_hint, v[0].r, v[0].g, v[0].b, v[0].a);
+        for (int i = 0; i < nv && i < 3; i++)
+            LOG("RD    v%d x=%.1f y=%.1f rgba=%.1f,%.1f,%.1f,%.1f oow=%g s=%g t=%g const=%.2f,%.2f,%.2f,%.2f", i, v[i].x, v[i].y, v[i].r, v[i].g, v[i].b, v[i].a, v[i].oow, v[i].s, v[i].t,
+                g->constant[0], g->constant[1], g->constant[2], g->constant[3]);
+        if (g->tc_mode == 2 && G.src_valid) {
             /* dump the texture as decoded */
             int w, h; lod_dims(G.src_large, G.src_aspect, &w, &h);
             uint32_t *buf = malloc((size_t)w * h * 4);
@@ -578,66 +495,16 @@ static void flush_(void) {
     if (dfrom < 0) dfrom = getenv("C2_GDBG_FROM") ? atoi(getenv("C2_GDBG_FROM")) : 0;
     if (ndbg < dbg && (int)G.frames >= dfrom) {
         ndbg++;
-        HVtx *v = G.v;
         LOG("draw n=%d prim=%x cc=%d/%d/%d/%d/%d ac=%d/%d/%d/%d/%d tc=%d tex=%x fmt=%d lod=%d-%d asp=%d blend=%d/%d depth=%d/%d/%d chroma=%d fog=%d const=%.2f,%.2f,%.2f,%.2f",
-            G.nv, G.prim, G.cc_func, G.cc_fact, G.cc_local, G.cc_other, G.cc_inv, G.ac_func, G.ac_fact, G.ac_local, G.ac_other, G.ac_inv,
-            G.tc_mode, G.src_addr, G.src_fmt, G.src_large, G.src_small, G.src_aspect, G.blend_s, G.blend_d, G.depth_mode, G.depth_func, G.depth_mask,
-            G.chroma_on, G.fog_mode, G.constant[0], G.constant[1], G.constant[2], G.constant[3]);
-        for (int i = 0; i < 3 && i < G.nv; i++)
+            nv, g->prim, g->cc_func, g->cc_fact, g->cc_local, g->cc_other, g->cc_inv, g->ac_func, g->ac_fact, g->ac_local, g->ac_other, g->ac_inv,
+            g->tc_mode, G.src_addr, G.src_fmt, G.src_large, G.src_small, G.src_aspect, g->blend_s, g->blend_d, g->depth_mode, g->depth_func, g->depth_mask,
+            g->chroma_on, g->fog_mode, g->constant[0], g->constant[1], g->constant[2], g->constant[3]);
+        for (int i = 0; i < 3 && i < nv; i++)
             LOG("   v x=%.1f y=%.1f d=%.4f oow=%g rgba=%.0f,%.0f,%.0f,%.0f st=%.1f,%.1f", v[i].x, v[i].y, v[i].d, v[i].oow, v[i].r, v[i].g, v[i].b, v[i].a, v[i].s, v[i].t);
     }
-    DState st;
-    snapshot(&st);   /* may create a texture, which may submit pending draws first */
-    if (ncmds == capcmds) { capcmds = capcmds ? capcmds * 2 : 1024; cmds = realloc(cmds, capcmds * sizeof *cmds); }
-    Cmd *cm = &cmds[ncmds];
-    cm->st = st;
-    {   /* where the Widescreen view puts this draw */
-        WsVerts wv = { &G.v[0].x, &G.v[0].y, &G.v[0].rawoow, sizeof(HVtx), G.nv };
-        WsPlacement p = ws_place_draw(&wv, (WsHints){ (G.stw_hint & 4) != 0, G.depth_mode != 0, G.depth_mask != 0 });
-        cm->st.xf[0] = p.x_scale; cm->st.xf[1] = p.x_offset;
-        if (p.y_shift) for (int i = 0; i < G.nv; i++) G.v[i].y += p.y_shift;
-        cm->backdrop = p.backdrop;
-    }
-    if (nfverts + G.nv > capfverts) { while (nfverts + G.nv > capfverts) capfverts = capfverts ? capfverts * 2 : 65536; fverts = realloc(fverts, capfverts * sizeof *fverts); }
-    memcpy(fverts + nfverts, G.v, G.nv * sizeof(HVtx));
-    cm->prim = G.prim; cm->first = nfverts; cm->count = G.nv;
-    nfverts += G.nv; ncmds++;
-    G.st_tris += G.nv / 3;
-    G.nv = 0;
 }
-#define STATE() flush()
-
-/* 1/w as the GPU sees it: garbage values (the driver leaves w unset on 2D quads) become 1 */
-static inline float sane(float v) { return (v > 1e-6f && v < 1e6f) ? v : 1.0f; }
-static void push_vtx(uint32_t gp) {
-    const GVtx *g = (const GVtx *)GPTR(gp);
-    HVtx *h = &G.v[G.nv++];
-    h->x = g->x; h->y = g->y;
-    float oow = g->oow;
-    h->rawoow = oow;
-    if (G.depth_mode == 2 || G.depth_mode == 4) h->d = 1.0f - (oow < 1.0f ? (oow > 0 ? oow : 0) : 1.0f);
-    else { float z = g->ooz / 65535.0f; h->d = z < 0 ? 0 : z > 1 ? 1 : z; }
-    /* perspective comes from the TMU's 1/w when the STW hint says it differs from the vertex's */
-    float o0 = sane((G.stw_hint & 2) ? g->oow0 : oow);
-    /* w only matters for perspective-correct texturing; untextured draws (HUD bars, panels) often
-       carry garbage in it, which would wreck clipping precision */
-    if (!(G.tc_mode == 2 && uses_texture())) o0 = 1.0f;
-    h->oow = o0;
-    h->r = g->r; h->g = g->g; h->b = g->b; h->a = g->a;
-    h->s = g->sow / o0; h->t = g->tow / o0; h->q = sane(oow);
-}
-
-static void cull_and_push(uint32_t a, uint32_t b, uint32_t cc) {
-    if (G.cull) {
-        const float *va = GPTR(a), *vb = GPTR(b), *vc = GPTR(cc);
-        float area = (vb[0] - va[0]) * (vc[1] - va[1]) - (vc[0] - va[0]) * (vb[1] - va[1]);
-        if (G.cull == 1 && area < 0) return;   /* GR_CULL_NEGATIVE */
-        if (G.cull == 2 && area > 0) return;   /* GR_CULL_POSITIVE */
-    }
-    if (G.prim != GL_TRIANGLES || G.nv + 3 > MAXV) { flush(); G.prim = GL_TRIANGLES; }
-    if (G.depth_mode && G.depth_mask) G.tri3d++;
-    push_vtx(a); push_vtx(b); push_vtx(cc);
-}
+static const GdSink sink = { sink_texture, sink_submit, sink_recording };
+#define STATE() gd_flush()
 
 /* ------------------------------------------------------------------ presentation */
 static int lfb_dirty;
@@ -670,7 +537,7 @@ static void present_(void) {
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     gs_reset();
     /* a frame with plenty of depth-written triangles shows 3D (used only by the debug dumps below) */
-    G.in3d = G.tri3d > 40;
+    G.in3d = gd_take_tris_3d() > 40;
     ws_frame_shown();
     {
         static int env = -1, n3d;
@@ -699,7 +566,6 @@ static void present_(void) {
         }
         if (env && !race_dump && G.in3d && ++n3d == (getenv("C2_RACEDUMP_AT") ? atoi(getenv("C2_RACEDUMP_AT")) : 50)) { race_dump = 1; LOG("RD frame %u", G.frames); }
     }
-    G.tri3d = 0;
     {
         { extern void plat_vclock_frame(void); plat_vclock_frame(); }
         {   /* C2_SCANVARS=frame: at that frame and the next few, log small integers in the game's globals that are the same every frame (frame-period candidates) */
@@ -863,10 +729,7 @@ static void lfb_overlay_(void) {
 
 GAPI(grGlideInit, 0) {
     G.tmu = calloc(1, TMU_MEM);
-    G.blend_s = 4; G.blend_d = 0; G.blend_as = 4; G.blend_ad = 0;
-    G.color_mask = G.alpha_mask = 1; G.depth_mask = 1; G.alpha_func = 7;
-    G.cc_func = 1; G.cc_local = 0; G.ac_func = 1; G.tc_mode = 2;
-    G.filter_min = G.filter_mag = 1;
+    gd_init(&sink);
     LOG("grGlideInit");
     return 0;
 }
@@ -890,7 +753,7 @@ static const int res_w[] = { 320, 320, 400, 512, 640, 640, 640, 640, 800, 960, 8
 static const int res_h[] = { 200, 240, 256, 384, 200, 350, 400, 480, 600, 720, 480, 256, 768, 1024, 1200, 300, 864, 960, 1280 };
 GAPI(grSstWinOpen, 28) {
     uint32_t res = ARG(1);
-    G.color_fmt = ARG(3);
+    gd_color_format(ARG(3));
     G.gw = res < 19 ? res_w[res] : 640; G.gh = res < 19 ? res_h[res] : 480;
     LOG("grSstWinOpen(res=%u -> %dx%d, refresh=%u, cfmt=%u, origin=%u, bufs=%u, aux=%u)", res, G.gw, G.gh, ARG(2), ARG(3), ARG(4), ARG(5), ARG(6));
     gl_init();
@@ -901,15 +764,16 @@ GAPI(grSstWinOpen, 28) {
 GAPI(grBufferClear, 12) {
     sync_gl();
     ws_frame_begin();
-    float col[4]; unpack_color(ARG(0), col);
+    float col[4]; gd_unpack_color(ARG(0), col);
+    int cm, am, dm; gd_masks(&cm, &am, &dm);
     glBindFramebuffer(GL_FRAMEBUFFER, G.fbo);
     glViewport(0, 0, G.fw, G.fh);
-    glColorMask(G.color_mask, G.color_mask, G.color_mask, G.alpha_mask);
-    glDepthMask(G.depth_mask);
+    glColorMask(cm, cm, cm, am);
+    glDepthMask(dm);
     glClearColor(col[0], col[1], col[2], (ARG(1) & 255) / 255.f);
     float d = (ARG(2) & 0xffff) / 65535.f;
     glClearDepthf(d);
-    glClear(GL_COLOR_BUFFER_BIT | (G.depth_mask ? GL_DEPTH_BUFFER_BIT : 0));
+    glClear(GL_COLOR_BUFFER_BIT | (dm ? GL_DEPTH_BUFFER_BIT : 0));
     gs_reset();
     return 0;
 }
@@ -926,86 +790,36 @@ GAPI(grBufferSwap, 4) {
 }
 GAPI(grBufferNumPending, 0) { return 0; }
 GAPI(grRenderBuffer, 4) { return 0; }
-GAPI(grColorMask, 8) { STATE(); G.color_mask = ARG(0) != 0; G.alpha_mask = ARG(1) != 0; return 0; }
-GAPI(grDepthMask, 4) { int v = ARG(0) != 0; if (v != G.depth_mask) { STATE(); G.depth_mask = v; } return 0; }
-GAPI(grDepthBufferMode, 4) { STATE(); G.depth_mode = ARG(0); return 0; }
-GAPI(grDepthBufferFunction, 4) { STATE(); G.depth_func = ARG(0); return 0; }
-GAPI(grCullMode, 4) { STATE(); G.cull = ARG(0); return 0; }
-GAPI(grAlphaBlendFunction, 16) {
-    if (G.blend_s == (int)ARG(0) && G.blend_d == (int)ARG(1) && G.blend_as == (int)ARG(2) && G.blend_ad == (int)ARG(3)) return 0;
-    STATE(); G.blend_s = ARG(0); G.blend_d = ARG(1); G.blend_as = ARG(2); G.blend_ad = ARG(3); return 0;
-}
-GAPI(grAlphaTestReferenceValue, 4) { STATE(); G.alpha_ref = ARG(0) & 255; return 0; }
-GAPI(grAlphaCombine, 20) {
-    if (G.ac_func == (int)ARG(0) && G.ac_fact == (int)ARG(1) && G.ac_local == (int)ARG(2) && G.ac_other == (int)ARG(3) && G.ac_inv == (ARG(4) != 0)) return 0;
-    STATE();
-    G.ac_func = ARG(0); G.ac_fact = ARG(1); G.ac_local = ARG(2); G.ac_other = ARG(3); G.ac_inv = ARG(4) != 0;
-    return 0;
-}
-static void color_combine(int fn, int fact, int loc, int oth, int inv) {
-    if (G.cc_func == fn && G.cc_fact == fact && G.cc_local == loc && G.cc_other == oth && G.cc_inv == inv) return;
-    flush();
-    G.cc_func = fn; G.cc_fact = fact; G.cc_local = loc; G.cc_other = oth; G.cc_inv = inv;
-}
+GAPI(grColorMask, 8) { gd_color_mask(ARG(0), ARG(1)); return 0; }
+GAPI(grDepthMask, 4) { gd_depth_mask(ARG(0)); return 0; }
+GAPI(grDepthBufferMode, 4) { gd_depth_mode(ARG(0)); return 0; }
+GAPI(grDepthBufferFunction, 4) { gd_depth_func(ARG(0)); return 0; }
+GAPI(grCullMode, 4) { gd_cull(ARG(0)); return 0; }
+GAPI(grAlphaBlendFunction, 16) { gd_blend(ARG(0), ARG(1), ARG(2), ARG(3)); return 0; }
+GAPI(grAlphaTestReferenceValue, 4) { gd_alpha_ref(ARG(0)); return 0; }
+GAPI(grAlphaCombine, 20) { gd_alpha_combine(ARG(0), ARG(1), ARG(2), ARG(3), ARG(4)); return 0; }
 GAPI(guColorCombineFunction, 4) {
     { static int seen[32]; if (ARG(0) < 32 && !seen[ARG(0)]++) LOG("guColorCombineFunction(%u) first use", ARG(0)); }
-    enum { Z = 0, LOC = 1, LOCA = 2, SO = 3, SOAL = 4, SOALA = 5, SOML = 6, SOMLAL = 7 };
-    enum { FZ = 0, FL = 1, FLA = 3, FTA = 4, F1 = 8 };
-    enum { IT = 0, CO = 1 };
-    enum { OIT = 0, OTX = 1, OCO = 2 };
-    switch (ARG(0)) {
-    case 0: color_combine(Z, FZ, IT, OIT, 0); break;
-    case 1: color_combine(LOC, FZ, CO, OIT, 0); break;
-    case 2: color_combine(LOC, FZ, IT, OIT, 0); break;
-    /* the DELTA0 presets don't iterate colour: the SST-1 takes it from the constant colour register */
-    case 3: color_combine(LOC, FZ, CO, OIT, 0); break;
-    case 4: color_combine(SO, F1, IT, OTX, 0); break;
-    case 5: color_combine(SO, FL, CO, OTX, 0); break;
-    case 6: color_combine(SO, FL, IT, OTX, 0); break;
-    case 7: color_combine(SO, FL, CO, OTX, 0); break;
-    case 8: color_combine(SOALA, FL, IT, OTX, 0); break;
-    case 9: color_combine(SO, FLA, IT, OTX, 0); break;
-    case 10: color_combine(SOAL, FLA, IT, OTX, 0); break;
-    case 11: color_combine(SOAL, F1, IT, OTX, 0); break;
-    case 12: color_combine(SOML, F1, IT, OTX, 0); break;
-    case 13: color_combine(SOMLAL, FTA, IT, OCO, 0); break;
-    case 14: color_combine(SOALA, FL, IT, OTX, 0); break;
-    case 15: color_combine(SOAL, FLA, IT, OTX, 0); break;
-    case 16: color_combine(Z, FZ, IT, OIT, 1); break;
-    default: LOG("guColorCombineFunction(%u)?", ARG(0));
-    }
+    if (!gd_color_combine_preset(ARG(0))) LOG("guColorCombineFunction(%u)?", ARG(0));
     return 0;
 }
-GAPI(grTexCombineFunction, 8) {
-    int tc;
-    switch (ARG(1)) { case 0: tc = 0; break; case 10: tc = 1; break; default: tc = 2; }
-    if (tc != G.tc_mode) { STATE(); G.tc_mode = tc; }
-    return 0;
-}
-/* state setters flush the pending batch only when the value really changes */
-static void set_constant(const float *v) { if (memcmp(v, G.constant, sizeof G.constant)) { STATE(); memcpy(G.constant, v, sizeof G.constant); } }
-GAPI(grConstantColorValue, 4) { float v[4]; unpack_color(ARG(0), v); set_constant(v); return 0; }
+GAPI(grTexCombineFunction, 8) { gd_tex_combine(ARG(1)); return 0; }
+GAPI(grConstantColorValue, 4) { gd_constant_packed(ARG(0)); return 0; }
 GAPI(grConstantColorValue4, 16) {
     float v[4] = { ARGF(1) / 255.f, ARGF(2) / 255.f, ARGF(3) / 255.f, ARGF(0) / 255.f };
-    set_constant(v);
+    gd_constant(v);
     return 0;
 }
-GAPI(grChromakeyMode, 4) { STATE(); G.chroma_on = ARG(0) != 0; return 0; }
-GAPI(grChromakeyValue, 4) { STATE(); G.chroma = ARG(0); return 0; }
-GAPI(grFogMode, 4) {
-    uint32_t m = ARG(0) & 0xff;
-    /* GR_FOG_WITH_ITERATED_ALPHA = 1, GR_FOG_WITH_TABLE = 2; shader: 1 = table, 2 = iterated alpha */
-    int fm = m == 2 ? 1 : m == 1 ? 2 : 0;
-    if (fm != G.fog_mode) { STATE(); G.fog_mode = fm; }
-    return 0;
-}
-GAPI(grFogColorValue, 4) { STATE(); float f[4]; unpack_color(ARG(0), f); memcpy(G.fog_color, f, 12); return 0; }
+GAPI(grChromakeyMode, 4) { gd_chroma_mode(ARG(0)); return 0; }
+GAPI(grChromakeyValue, 4) { gd_chroma_value(ARG(0)); return 0; }
+GAPI(grFogMode, 4) { gd_fog_mode(ARG(0)); return 0; }
+GAPI(grFogColorValue, 4) { gd_fog_color(ARG(0)); return 0; }
 GAPI(grFogTable, 4) { sync_gl(); memcpy(G.fogtab, GPTR(ARG(0)), 64); G.fog_dirty = 1; return 0; }
 GAPI(grGammaCorrectionValue, 4) { return 0; }
-GAPI(grHints, 8) { if (ARG(0) == 0) { STATE(); G.stw_hint = ARG(1); } return 0; }
-GAPI(grTexFilterMode, 12) { STATE(); G.filter_min = ARG(1) != 0; G.filter_mag = ARG(2) != 0; return 0; }
-GAPI(grTexClampMode, 12) { STATE(); G.clamp_s = ARG(1) != 0; G.clamp_t = ARG(2) != 0; return 0; }
-GAPI(grTexMipMapMode, 12) { STATE(); G.mipmap = ARG(1) != 0; return 0; }
+GAPI(grHints, 8) { gd_hint(ARG(0), ARG(1)); return 0; }
+GAPI(grTexFilterMode, 12) { gd_tex_filter(ARG(1), ARG(2)); return 0; }
+GAPI(grTexClampMode, 12) { gd_tex_clamp(ARG(1), ARG(2)); return 0; }
+GAPI(grTexMipMapMode, 12) { gd_tex_mipmap(ARG(1)); return 0; }
 GAPI(grTexLodBiasValue, 8) { return 0; }
 GAPI(grTexDetailControl, 16) { return 0; }
 GAPI(grTexMinAddress, 4) { return 0; }
@@ -1020,7 +834,7 @@ static void tex_invalidate(uint32_t lo, uint32_t hi) {
         TexEnt *e = &G.tc[i];
         if (!e->tex) continue;
         uint32_t a = e->addr, b = a + mip_size(e->small_lod, e->large_lod, e->aspect, e->fmt);
-        if (a < hi && lo < b) { submit(); glDeleteTextures(1, &e->tex); e->tex = 0; gs_reset(); }
+        if (a < hi && lo < b) { gd_submit(); glDeleteTextures(1, &e->tex); e->tex = 0; gs_reset(); }
     }
 }
 GAPI(grTexDownloadMipMap, 16) {
@@ -1052,7 +866,7 @@ GAPI(grTexDownloadTable, 12) {
     return 0;
 }
 GAPI(grDrawTriangle, 12) {
-    if (getenv("C2_SKYSTACK") && G.in3d && !ws_scene_drawn() && !(G.stw_hint & 4) && G.depth_mask) {
+    if (getenv("C2_SKYSTACK") && G.in3d && !ws_scene_drawn() && !(gd_glide()->stw_hint & 4) && gd_glide()->depth_mask) {
         static int n;
         if (n++ < 2) {
             char line[1024]; int o = 0;
@@ -1060,18 +874,10 @@ GAPI(grDrawTriangle, 12) {
             LOG("sky stack:%s", line);
         }
     }
-    cull_and_push(ARG(0), ARG(1), ARG(2)); return 0;
+    gd_triangle(GPTR(ARG(0)), GPTR(ARG(1)), GPTR(ARG(2))); return 0;
 }
-GAPI(grDrawLine, 8) {
-    if (G.prim != GL_LINES || G.nv + 2 > MAXV) { flush(); G.prim = GL_LINES; }
-    push_vtx(ARG(0)); push_vtx(ARG(1));
-    return 0;
-}
-GAPI(grDrawPoint, 4) {
-    if (G.prim != GL_POINTS || G.nv + 1 > MAXV) { flush(); G.prim = GL_POINTS; }
-    push_vtx(ARG(0));
-    return 0;
-}
+GAPI(grDrawLine, 8) { gd_line(GPTR(ARG(0)), GPTR(ARG(1))); return 0; }
+GAPI(grDrawPoint, 4) { gd_point(GPTR(ARG(0))); return 0; }
 
 /* LFB */
 GAPI(grLfbLock, 24) {
@@ -1103,7 +909,7 @@ GAPI(grLfbLock, 24) {
     return 1;
 }
 GAPI(grLfbUnlock, 8) {
-    if (ARG(0) & 1) { lfb_dirty = 1; lfb_locked_write = 0; flush(); lfb_overlay(); }
+    if (ARG(0) & 1) { lfb_dirty = 1; lfb_locked_write = 0; gd_flush(); lfb_overlay(); }
     else {
         /* restore the sentinel so a later write lock starts transparent */
         for (int y = 0; y < G.gh; y++) for (int x = 0; x < G.gw; x++) gw16(LFB_AT(x, y), LFB_KEY);
@@ -1127,7 +933,7 @@ GAPI(grLfbWriteRegion, 32) {
         }
     }
     lfb_dirty = 1;
-    flush(); lfb_overlay();
+    gd_flush(); lfb_overlay();
     return 1;
 }
 GAPI(grLfbReadRegion, 28) {

@@ -20,12 +20,13 @@ build/%.o: %.c runtime/*.h win32/*.h platform/*.h
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 # tests of single modules, through their interfaces (no game data needed)
-test: build/tests/gamestate_test build/tests/widescreen_test build/tests/racescreen_test build/tests/touchcontrols_test build/tests/gamecontrols_test
+test: build/tests/gamestate_test build/tests/widescreen_test build/tests/racescreen_test build/tests/touchcontrols_test build/tests/gamecontrols_test build/tests/glidedraw_test
 	build/tests/gamestate_test
 	build/tests/widescreen_test
 	build/tests/racescreen_test
 	build/tests/touchcontrols_test
 	build/tests/gamecontrols_test
+	build/tests/glidedraw_test
 
 build/tests/gamestate_test: tests/gamestate_test.c c2/gamestate.c c2/gamestate.h runtime/*.h
 	@mkdir -p $(dir $@)
@@ -46,6 +47,10 @@ build/tests/touchcontrols_test: tests/touchcontrols_test.c c2/touchcontrols.c c2
 build/tests/gamecontrols_test: tests/gamecontrols_test.c c2/gamecontrols.c c2/gamecontrols.h
 	@mkdir -p $(dir $@)
 	$(CC) $(OPT) -g -Wall -o $@ tests/gamecontrols_test.c c2/gamecontrols.c
+
+build/tests/glidedraw_test: tests/glidedraw_test.c win32/glidedraw.c win32/glidedraw.h c2/widescreen.c c2/widescreen.h c2/gamestate.h
+	@mkdir -p $(dir $@)
+	$(CC) $(OPT) -g -Wall -o $@ tests/glidedraw_test.c win32/glidedraw.c c2/widescreen.c -lm
 
 .PHONY: test clean
 clean:
