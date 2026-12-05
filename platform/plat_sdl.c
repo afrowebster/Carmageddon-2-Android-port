@@ -3,6 +3,8 @@
 #include <time.h>
 #include "../win32/win32.h"
 #include "plat.h"
+#include "../c2/widescreen.h"
+#include "../c2/gamecontrols.h"
 
 static SDL_Window *win;
 static SDL_GLContext glc;
@@ -184,51 +186,46 @@ static void load_script(void) {
    left stick / triggers: steer, accelerate (RT), brake/reverse (LT)
    X: handbrake (Space)   Y: repair (Backspace)   LB: next power-up (])   RB: use power-up (Alt)
    Back: map (Tab)   L3: recover (Insert)   R3: cockpit view (C)
-   right stick: left/right camera (arrows), up horn (H), down target lock (T) */
-extern void dinput_key(int, int);
-extern int dinput_from_sdl(int);
-static void pad_key(int sc, int vk, int down) {
-    dinput_key(dinput_from_sdl(sc), down);
-    if (vk) user32_key_event(vk, down);
-}
+   right stick: left/right camera (arrows), up horn (H), down target lock (T)
+   (the keys behind each Game control: c2/gamecontrols.c) */
 static void pad_button(int b, int down) {
-    switch (b) {
-    case SDL_CONTROLLER_BUTTON_DPAD_UP: pad_key(SDL_SCANCODE_UP, 0x26, down); break;
-    case SDL_CONTROLLER_BUTTON_DPAD_DOWN: pad_key(SDL_SCANCODE_DOWN, 0x28, down); break;
-    case SDL_CONTROLLER_BUTTON_DPAD_LEFT: pad_key(SDL_SCANCODE_LEFT, 0x25, down); break;
-    case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: pad_key(SDL_SCANCODE_RIGHT, 0x27, down); break;
-    case SDL_CONTROLLER_BUTTON_A: pad_key(SDL_SCANCODE_RETURN, 0x0D, down); break;
-    case SDL_CONTROLLER_BUTTON_B: case SDL_CONTROLLER_BUTTON_START: pad_key(SDL_SCANCODE_ESCAPE, 0x1B, down); break;
-    case SDL_CONTROLLER_BUTTON_X: pad_key(SDL_SCANCODE_SPACE, 0x20, down); break;
-    case SDL_CONTROLLER_BUTTON_Y: pad_key(SDL_SCANCODE_BACKSPACE, 0x08, down); break;
-    case SDL_CONTROLLER_BUTTON_LEFTSHOULDER: pad_key(SDL_SCANCODE_RIGHTBRACKET, 0, down); break;
-    case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: pad_key(SDL_SCANCODE_LALT, 0, down); break;
-    case SDL_CONTROLLER_BUTTON_BACK: pad_key(SDL_SCANCODE_TAB, 0x09, down); break;
-    case SDL_CONTROLLER_BUTTON_LEFTSTICK: pad_key(SDL_SCANCODE_INSERT, 0x2D, down); break;
-    case SDL_CONTROLLER_BUTTON_RIGHTSTICK: pad_key(SDL_SCANCODE_C, 'C', down); break;
-    }
+    static const struct { int button, control; } MAP[] = {
+        {SDL_CONTROLLER_BUTTON_DPAD_UP, GC_UP},       {SDL_CONTROLLER_BUTTON_DPAD_DOWN, GC_DOWN},
+        {SDL_CONTROLLER_BUTTON_DPAD_LEFT, GC_LEFT},   {SDL_CONTROLLER_BUTTON_DPAD_RIGHT, GC_RIGHT},
+        {SDL_CONTROLLER_BUTTON_A, GC_OK},
+        {SDL_CONTROLLER_BUTTON_B, GC_PAUSE},          {SDL_CONTROLLER_BUTTON_START, GC_PAUSE},
+        {SDL_CONTROLLER_BUTTON_X, GC_HANDBRAKE},      {SDL_CONTROLLER_BUTTON_Y, GC_REPAIR},
+        {SDL_CONTROLLER_BUTTON_LEFTSHOULDER, GC_NEXT_POWER_UP},
+        {SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, GC_USE_POWER_UP},
+        {SDL_CONTROLLER_BUTTON_BACK, GC_MAP},
+        {SDL_CONTROLLER_BUTTON_LEFTSTICK, GC_RECOVER}, {SDL_CONTROLLER_BUTTON_RIGHTSTICK, GC_COCKPIT},
+    };
+    for (unsigned i = 0; i < sizeof MAP / sizeof *MAP; i++) if (MAP[i].button == b) gc_press(MAP[i].control, down);
 }
-/* an analog axis drives two keys (negative / positive side) with hysteresis */
-static void axis_keys(int *state, int v, int on, int off, int scn, int scp) {
+/* an analog axis drives two Game controls (negative / positive side, -1: none) with hysteresis */
+static void axis_controls(int *state, int v, int on, int off, int neg, int pos) {
     int ns = *state;
     if (v <= -on) ns = -1; else if (v >= on) ns = 1; else if (v > -off && v < off) ns = 0;
     if (ns == *state) return;
-    if (*state == -1 && scn) pad_key(scn, 0, 0);
-    if (*state == 1 && scp) pad_key(scp, 0, 0);
-    if (ns == -1 && scn) pad_key(scn, 0, 1);
-    if (ns == 1 && scp) pad_key(scp, 0, 1);
+    if (*state == -1) gc_press(neg, 0);
+    if (*state == 1) gc_press(pos, 0);
+    if (ns == -1) gc_press(neg, 1);
+    if (ns == 1) gc_press(pos, 1);
     *state = ns;
 }
 static void pad_axis(int axis, int v) {
     static int st[SDL_CONTROLLER_AXIS_MAX];
     switch (axis) {
-    case SDL_CONTROLLER_AXIS_LEFTX: axis_keys(&st[axis], v, 9000, 6000, SDL_SCANCODE_KP_4, SDL_SCANCODE_KP_6); break;
-    case SDL_CONTROLLER_AXIS_TRIGGERRIGHT: axis_keys(&st[axis], v, 8000, 4000, 0, SDL_SCANCODE_KP_8); break;
-    case SDL_CONTROLLER_AXIS_TRIGGERLEFT: axis_keys(&st[axis], v, 8000, 4000, 0, SDL_SCANCODE_KP_2); break;
-    case SDL_CONTROLLER_AXIS_RIGHTX: axis_keys(&st[axis], v, 16000, 10000, SDL_SCANCODE_LEFT, SDL_SCANCODE_RIGHT); break;
-    case SDL_CONTROLLER_AXIS_RIGHTY: axis_keys(&st[axis], v, 20000, 12000, SDL_SCANCODE_H, SDL_SCANCODE_T); break;
+    case SDL_CONTROLLER_AXIS_LEFTX: axis_controls(&st[axis], v, 9000, 6000, GC_STEER_LEFT, GC_STEER_RIGHT); break;
+    case SDL_CONTROLLER_AXIS_TRIGGERRIGHT: axis_controls(&st[axis], v, 8000, 4000, -1, GC_ACCELERATE); break;
+    case SDL_CONTROLLER_AXIS_TRIGGERLEFT: axis_controls(&st[axis], v, 8000, 4000, -1, GC_BRAKE); break;
+    case SDL_CONTROLLER_AXIS_RIGHTX: axis_controls(&st[axis], v, 16000, 10000, GC_LEFT, GC_RIGHT); break;
+    case SDL_CONTROLLER_AXIS_RIGHTY: axis_controls(&st[axis], v, 20000, 12000, GC_HORN, GC_TARGET_LOCK); break;
     }
 }
+
+extern void dinput_key(int, int);
+extern int dinput_from_sdl(int);
 
 void plat_pump_events(void) {
     { extern void cdaudio_poll(void); cdaudio_poll(); }
@@ -236,8 +233,7 @@ void plat_pump_events(void) {
     uint32_t now = plat_ticks() - 100000;
     while (iscript < nscript && script[iscript].t <= now) {
         user32_key_event(script[iscript].vk, script[iscript].down);
-        { extern void dinput_key(int, int); extern int dinput_from_sdl(int);
-          int vk = script[iscript].vk, sc = 0;
+        { int vk = script[iscript].vk, sc = 0;
           if (vk >= 'A' && vk <= 'Z') sc = SDL_SCANCODE_A + vk - 'A';
           else if (vk >= '1' && vk <= '9') sc = SDL_SCANCODE_1 + vk - '1';
           else if (vk == '0') sc = SDL_SCANCODE_0;
@@ -262,16 +258,14 @@ void plat_pump_events(void) {
             if (e.key.keysym.sym == SDLK_F9) { if (e.type == SDL_KEYDOWN && !e.key.repeat) plat_cycle_fps_cap(); break; }
             int vk = sdl_to_vk(e.key.keysym.sym);
             if (vk) user32_key_event(vk, e.type == SDL_KEYDOWN);
-            if (!e.key.repeat) { extern void dinput_key(int, int); extern int dinput_from_sdl(int);
-                dinput_key(dinput_from_sdl(e.key.keysym.scancode), e.type == SDL_KEYDOWN); }
+            if (!e.key.repeat) dinput_key(dinput_from_sdl(e.key.keysym.scancode), e.type == SDL_KEYDOWN);
             break;
         }
         case SDL_MOUSEMOTION: case SDL_MOUSEBUTTONDOWN: case SDL_MOUSEBUTTONUP: {
             if ((e.type == SDL_MOUSEMOTION ? e.motion.which : e.button.which) == SDL_TOUCH_MOUSEID) break;
-            extern int glide_to_game(float, float, int *, int *);
-            int ww, wh, gx, gy; SDL_GetWindowSize(win, &ww, &wh);
+            int ww, wh, dw, dh, gx, gy; SDL_GetWindowSize(win, &ww, &wh); plat_drawable_size(&dw, &dh);
             int mx = e.type == SDL_MOUSEMOTION ? e.motion.x : e.button.x, my = e.type == SDL_MOUSEMOTION ? e.motion.y : e.button.y;
-            if (ww <= 0 || wh <= 0 || !glide_to_game((float)mx / ww, (float)my / wh, &gx, &gy)) break;
+            if (ww <= 0 || wh <= 0 || !ws_screen_to_game((float)mx / ww, (float)my / wh, dw, dh, &gx, &gy)) break;
             int btn = e.type == SDL_MOUSEMOTION ? 0 : (e.button.button == SDL_BUTTON_RIGHT ? 2 : 0);
             int what = e.type == SDL_MOUSEMOTION ? 0 : e.type == SDL_MOUSEBUTTONDOWN ? (btn ? 3 : 1) : (btn ? 4 : 2);
             user32_mouse_event(gx, gy, (e.type == SDL_MOUSEMOTION && (e.motion.state & SDL_BUTTON_LMASK)) ? 1 : 0, what);

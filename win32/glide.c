@@ -11,7 +11,7 @@
 #include <math.h>
 #include "win32.h"
 #include "../platform/plat.h"
-#include "../c2/gamestate.h"
+#include "../c2/widescreen.h"
 
 /* ------------------------------------------------------------------ state */
 #define TMU_MEM (4u << 20)
@@ -19,24 +19,6 @@
 #define VBO_BYTES (8u << 20)
 
 typedef struct { float x, y, z, r, g, b, ooz, a, oow, sow, tow, oow0; } GVtx;   /* first 12 floats of GrVertex */
-/* widescreen race HUD layout (HUD pixels, 640x480 space):
-   the head-up map (drawn by the game into the LFB at about 558,416-619,469) moves to the top-left
-   corner of the screen at twice its size; the held power-up (icon, time left and name on a dark
-   panel at about 4,345-144,394, widening to x 396 while cycling, which ended up under the steering
-   buttons) moves between the repair/recover touch
-   buttons and the steering arrows, against the left screen edge. The timed power-ups' column above it stays where it is */
-#define MAP_X0 556
-#define MAP_Y0 414
-#define MAP_X1 622
-#define MAP_Y1 472
-#define MAP_SCALE 2
-#define HUD_MARGIN 4
-#define POW_Y0 340
-#define POW_Y1 400.5f
-#define POW_X1 420     /* the whole selector strip: it widens to about x 396 while cycling power-ups */
-/* top of the held power-up / selector strip: in the gap between the repair and recover touch buttons
-   (bottom edge at 0.535 of the screen height) and the steering arrows (top edge at 0.67) */
-#define POW_TOP 262
 
 typedef struct { float x, y, d, oow, r, g, b, a, s, t, q, rawoow; } HVtx;   /* rawoow: the vertex's 1/w as the game gave it */
 
@@ -86,13 +68,10 @@ static struct {
     int dirty;
     uint32_t stw_hint;
     int tri3d, in3d;
-    int frame_3d;
-    /* a 3D-scene batch has been drawn in this frame (what comes before it is backdrop) */
     size_t vbo_off;
     uint32_t st_draws, st_uploads, st_downloads, st_pal, st_tris;   /* per-second statistics */
-    /* widescreen: the render target is vw x gh game pixels; 2D is drawn 4:3 in the middle (xoff),
-       the race's 3D scene (rendered by the game with a wider camera aspect) is stretched by wide_k */
-    int vw; float xoff, wide_k; int race_wide;
+    /* the render target is vw x gh game pixels, laid out by the Widescreen view (c2/widescreen.h) */
+    int vw;
 } G;
 
 /* ------------------------------------------------------------------ shaders */
@@ -230,15 +209,10 @@ static void setup_fbo(void) {
     int dw, dh; plat_drawable_size(&dw, &dh);
     int s = dh / G.gh; if (s < 1) s = 1; if (s > 4) s = 4;
     if (getenv("C2_SCALE")) s = atoi(getenv("C2_SCALE"));
-    /* fill the screen: the target is as wide as the display's aspect ratio (never narrower than 4:3) */
+    /* fill the screen: the target is as wide as the display's aspect ratio */
     float asp = plat_screen_aspect();
     if (getenv("C2_ASPECT")) asp = (float)atof(getenv("C2_ASPECT"));
-    float ga = (float)G.gw / G.gh;
-    if (asp < ga) asp = ga;
-    if (asp > 2.4f) asp = 2.4f;
-    G.vw = ((int)(G.gh * asp + 0.5f) + 1) & ~1;
-    G.xoff = (G.vw - G.gw) / 2.0f;
-    G.wide_k = (float)G.vw / G.gw;
+    G.vw = ws_configure(G.gw, G.gh, asp);
     G.scale = s; G.fw = G.vw * s; G.fh = G.gh * s;
     if (!G.fbo) { glGenFramebuffers(1, &G.fbo); glGenTextures(1, &G.fbtex); glGenRenderbuffers(1, &G.fbdepth); }
     glBindTexture(GL_TEXTURE_2D, G.fbtex);
@@ -433,7 +407,7 @@ typedef struct {
     int blend; GLenum bs, bd, bas, bad;
     int depth; GLenum dfunc; int dmask, cm, am;
 } DState;
-typedef struct { DState st; GLenum prim; int first, count; int backdrop; float bx0, bx1; } Cmd;   /* backdrop: sky tiles, bx: their x range */
+typedef struct { DState st; GLenum prim; int first, count; int backdrop; } Cmd;
 static Cmd *cmds; static int ncmds, capcmds;
 static HVtx *fverts; static int nfverts, capfverts;
 static void submit(void);
@@ -542,15 +516,10 @@ static void submit(void) {
         glActiveTexture(GL_TEXTURE0);
         G.fog_dirty = 0;
     }
-    /* the sky tiles don't always span the whole 4:3 width (their positions follow the camera); map their
-       combined x range onto the full widescreen width so no stale pixels remain at the screen sides */
-    {
-        float ux0 = 1e9f, ux1 = -1e9f;
-        for (int i = 0; i < ncmds; i++) if (cmds[i].backdrop) { if (cmds[i].bx0 < ux0) ux0 = cmds[i].bx0; if (cmds[i].bx1 > ux1) ux1 = cmds[i].bx1; }
-        if (ux1 - ux0 > G.gw * 0.5f) {
-            float k = G.vw / (ux1 - ux0);
-            for (int i = 0; i < ncmds; i++) if (cmds[i].backdrop) { cmds[i].st.xf[0] = k; cmds[i].st.xf[1] = -ux0 * k; }
-        }
+    {   /* Backdrop draws refitted to the full width */
+        float k, off;
+        if (ws_fit_backdrop(&k, &off))
+            for (int i = 0; i < ncmds; i++) if (cmds[i].backdrop) { cmds[i].st.xf[0] = k; cmds[i].st.xf[1] = off; }
     }
     glBindBuffer(GL_ARRAY_BUFFER, G.vbo);
     glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)nfverts * sizeof(HVtx), fverts, GL_STREAM_DRAW);
@@ -622,62 +591,12 @@ static void flush_(void) {
     if (ncmds == capcmds) { capcmds = capcmds ? capcmds * 2 : 1024; cmds = realloc(cmds, capcmds * sizeof *cmds); }
     Cmd *cm = &cmds[ncmds];
     cm->st = st;
-    {
-        int stretch = 0;
-        if (G.race_wide) {
-            if (G.stw_hint & 4) {                /* 3D scene: perspective hint set and real 1/w on every vertex */
-                stretch = 1;                     /* (2D fills leave the hint alone and w unset) */
-                for (int i = 0; i < G.nv; i++) if (!(G.v[i].rawoow > 1e-5f && G.v[i].rawoow < 1e4f)) { stretch = 0; break; }
-            }
-            if (!stretch && G.depth_mode && G.nv) {
-                /* world draws without the perspective hint (skid marks, sparks, smoke): depth-tested with a
-                   real, varying 1/w per vertex. HUD pieces carry w = 1 or garbage */
-                float w0 = 1e9f, w1 = -1e9f; int ok = 1;
-                for (int i = 0; i < G.nv; i++) { float w = G.v[i].rawoow; if (!(w > 1e-5f && w < 1e4f)) { ok = 0; break; } if (w < w0) w0 = w; if (w > w1) w1 = w; }
-                if (ok && w1 - w0 > 1e-5f) stretch = 1;
-            }
-            if (stretch) G.frame_3d = 1;
-            else if (!G.frame_3d && G.depth_mode && G.depth_mask)
-                stretch = 2;                     /* backdrop: 2D tiles drawn before the 3D scene (the sky, in any number of batches) */
-            else {                               /* full-width 2D: underwater tint, screen flashes */
-                float x0 = 1e9f, x1 = -1e9f;
-                for (int i = 0; i < G.nv; i++) { if (G.v[i].x < x0) x0 = G.v[i].x; if (G.v[i].x > x1) x1 = G.v[i].x; }
-                stretch = x0 <= 1.0f && x1 >= G.gw - 1.0f;
-            }
-        }
-        {   /* C2_FINDDECAL: log race draws left in 4:3 that carry real per-vertex 1/w (world decals?) */
-            static int fd = -1; if (fd < 0) fd = getenv("C2_FINDDECAL") != NULL;
-            if (fd && G.race_wide && !stretch) {
-                float w0 = 1e9f, w1 = -1e9f, x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
-                for (int i = 0; i < G.nv; i++) { float w = G.v[i].rawoow; if (w < w0) w0 = w; if (w > w1) w1 = w;
-                    if (G.v[i].x < x0) x0 = G.v[i].x; if (G.v[i].x > x1) x1 = G.v[i].x; if (G.v[i].y < y0) y0 = G.v[i].y; if (G.v[i].y > y1) y1 = G.v[i].y; }
-                if (w0 > 1e-5f && w1 < 1e4f && w1 - w0 > 1e-4f)
-                    LOG("DECAL f=%u n=%d stw=%x depth=%d/%d/%d blend=%d/%d tc=%d tex=%x oow=%g..%g bbox=%.0f,%.0f-%.0f,%.0f",
-                        G.frames, G.nv, G.stw_hint, G.depth_mode, G.depth_func, G.depth_mask, G.blend_s, G.blend_d, G.tc_mode, G.src_addr, w0, w1, x0, y0, x1, y1);
-            }
-        }
-        {   static int hl = -1, nl; if (hl < 0) hl = getenv("C2_HUDLOG") != NULL;
-            if (hl && G.race_wide && !stretch && nl < 4000) {
-                float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
-                for (int i = 0; i < G.nv; i++) { if (G.v[i].x < x0) x0 = G.v[i].x; if (G.v[i].x > x1) x1 = G.v[i].x; if (G.v[i].y < y0) y0 = G.v[i].y; if (G.v[i].y > y1) y1 = G.v[i].y; }
-                if (x1 < 200 && y0 > 100 && y1 < 440) { nl++; LOG("HUD left f=%u n=%d tc=%d tex=%x bbox=%.0f,%.0f-%.0f,%.0f", G.frames, G.nv, G.tc_mode, G.src_addr, x0, y0, x1, y1); }
-            }
-        }
-        cm->st.xf[0] = stretch ? G.wide_k : 1.0f;
-        cm->st.xf[1] = stretch ? G.vw / 2.0f - G.gw / 2.0f * G.wide_k : G.xoff;
-        if (G.race_wide && !stretch && G.nv) {   /* the held power-up: move it under the head-up map */
-            float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
-            for (int i = 0; i < G.nv; i++) { if (G.v[i].x < x0) x0 = G.v[i].x; if (G.v[i].x > x1) x1 = G.v[i].x; if (G.v[i].y < y0) y0 = G.v[i].y; if (G.v[i].y > y1) y1 = G.v[i].y; }
-            if (x0 >= -1 && x1 <= POW_X1 && y0 >= POW_Y0 && y1 <= POW_Y1) {
-                for (int i = 0; i < G.nv; i++) G.v[i].y += POW_TOP - (POW_Y0 + 5);
-                cm->st.xf[1] = HUD_MARGIN;
-            }
-        }
-        cm->backdrop = stretch == 2;
-        if (cm->backdrop) {
-            cm->bx0 = 1e9f; cm->bx1 = -1e9f;
-            for (int i = 0; i < G.nv; i++) { if (G.v[i].x < cm->bx0) cm->bx0 = G.v[i].x; if (G.v[i].x > cm->bx1) cm->bx1 = G.v[i].x; }
-        }
+    {   /* where the Widescreen view puts this draw */
+        WsVerts wv = { &G.v[0].x, &G.v[0].y, &G.v[0].rawoow, sizeof(HVtx), G.nv };
+        WsPlacement p = ws_place_draw(&wv, (WsHints){ (G.stw_hint & 4) != 0, G.depth_mode != 0, G.depth_mask != 0 });
+        cm->st.xf[0] = p.x_scale; cm->st.xf[1] = p.x_offset;
+        if (p.y_shift) for (int i = 0; i < G.nv; i++) G.v[i].y += p.y_shift;
+        cm->backdrop = p.backdrop;
     }
     if (nfverts + G.nv > capfverts) { while (nfverts + G.nv > capfverts) capfverts = capfverts ? capfverts * 2 : 65536; fverts = realloc(fverts, capfverts * sizeof *fverts); }
     memcpy(fverts + nfverts, G.v, G.nv * sizeof(HVtx));
@@ -727,7 +646,7 @@ static void lfb_overlay(void);
 static void present_(void);
 static void present(void) {
     sync_gl();
-    G.frame_3d = 0;
+    ws_frame_begin();
     present_();
 }
 static void present_(void) {
@@ -741,9 +660,7 @@ static void present_(void) {
     glColorMask(1, 1, 1, 1);
     glDepthMask(GL_TRUE);
     glClearColor(0, 0, 0, 1); glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
-    float sa = (float)dw / dh, ga = (float)G.vw / G.gh;
-    float sx = 1, sy = 1;
-    if (sa > ga) sx = ga / sa; else sy = sa / ga;
+    float sx, sy; ws_fit_screen(dw, dh, &sx, &sy);
     float q[16] = { -sx, -sy, 0, 0,  sx, -sy, 1, 0,  -sx, sy, 0, 1,  sx, sy, 1, 1 };
     glUseProgram(G.blit_prog);
     glUniform1i(U(G.blit_prog, "u_key"), 0);
@@ -754,10 +671,7 @@ static void present_(void) {
     gs_reset();
     /* a frame with plenty of depth-written triangles shows 3D (used only by the debug dumps below) */
     G.in3d = G.tri3d > 40;
-    /* widescreen race treatment only In race (menus, the pause screen and the post-race wrecks gallery
-       also draw 3D, and have their own LFB content), and only once the race cameras are widened */
-    c2_frame_shown();
-    G.race_wide = G.wide_k > 1.001f && c2_in_race() && c2_set_camera_aspect((float)G.gw / G.gh * G.wide_k);
+    ws_frame_shown();
     {
         static int env = -1, n3d;
         if (env < 0) env = getenv("C2_RACEDUMP") != NULL;
@@ -853,19 +767,6 @@ static void present_(void) {
 }
 
 
-/* window coordinates (0..1) -> game pixel coordinates; 0 when outside the game picture */
-int glide_to_game(float nx, float ny, int *gx, int *gy) {
-    if (!G.open) return 0;
-    int dw, dh; plat_drawable_size(&dw, &dh);
-    if (dw <= 0 || dh <= 0) return 0;
-    float sa = (float)dw / dh, ga = (float)G.vw / G.gh, sx = 1, sy = 1;
-    if (sa > ga) sx = ga / sa; else sy = sa / ga;
-    float x = ((nx * 2 - 1) / sx + 1) / 2 * G.vw - G.xoff, y = ((ny * 2 - 1) / sy + 1) / 2;
-    if (x < 0 || x >= G.gw || y < 0 || y >= 1) return 0;
-    *gx = (int)x; *gy = (int)(y * G.gh);
-    return 1;
-}
-
 void glide_screenshot(const char *path) {
     sync_gl();
     uint8_t *b = malloc((size_t)G.fw * G.fh * 4);
@@ -911,7 +812,7 @@ static void lfb_overlay_(void) {
     lfb_dirty = 0;
     uint32_t *rgba = (uint32_t *)G.lfbbuf;
     /* convert the written pixels and find the rows that changed */
-    int y0 = G.gh, y1 = -1, bx0 = G.gw, bx1 = -1;
+    int y0 = G.gh, y1 = -1;
     for (int y = 0; y < G.gh; y++) {
         uint32_t row = LFB_AT(0, y);
         uint32_t *dst = rgba + (size_t)y * G.gw;
@@ -919,7 +820,7 @@ static void lfb_overlay_(void) {
         for (int x = 0; x < G.gw; x++) {
             uint16_t v = gr16(row + x * 2);
             if (v == LFB_KEY) { dst[x] = 0; continue; }
-            rowany = 1; if (x < bx0) bx0 = x; if (x > bx1) bx1 = x;
+            rowany = 1;
             uint32_t r = (v >> 11) * 255 / 31, g = ((v >> 5) & 63) * 255 / 63, b = (v & 31) * 255 / 31;
             dst[x] = (lfb_bgr ? b | (r << 16) : r | (b << 16)) | (g << 8) | 0xff000000u;
             gw16(row + x * 2, LFB_KEY);
@@ -928,8 +829,6 @@ static void lfb_overlay_(void) {
     }
     if (y1 < 0) return;
     if (race_dump == 1) LOG("RD LFB overlay rows %d-%d", y0, y1);
-    { static int hl = -1, n; if (hl < 0) hl = getenv("C2_HUDLOG") != NULL;
-      if (hl && G.race_wide && n++ % 120 == 0) LOG("HUD lfb bbox %d,%d-%d,%d", bx0, y0, bx1, y1); }
     /* the texture keeps its contents between frames: upload only the rows written now */
     static int tex_ready;
     glBindTexture(GL_TEXTURE_2D, G.lfbtex);
@@ -946,33 +845,14 @@ static void lfb_overlay_(void) {
     glUseProgram(G.blit_prog);
     glUniform1i(U(G.blit_prog, "u_key"), 1);
     glBindVertexArray(G.blit_vao); glBindBuffer(GL_ARRAY_BUFFER, G.blit_vbo);
-    /* draw only the changed rows. In a widescreen race the right third of this layer (the head-up
-       map in the bottom-right corner) moves to the right edge of the screen; the rest (e.g. the
-       opponent's condition bar, part of the centred lower HUD panel) stays where it is */
-    float v0 = (float)y0 / G.gh, v1 = (float)(y1 + 1) / G.gh;
-    float top = 1 - v0 * 2, bot = 1 - v1 * 2;
-    if (!G.race_wide) {
-        float l = G.xoff / G.vw * 2 - 1, r = (G.xoff + G.gw) / G.vw * 2 - 1;
-        float q[16] = { l, top, 0, v0,  r, top, 1, v0,  l, bot, 0, v1,  r, bot, 1, v1 };
+    /* draw only the changed rows, where the Widescreen view puts them */
+    WsCopy cp[2]; int ncp = ws_layer_copies(y0, y1, cp);
+    for (int i = 0; i < ncp; i++) {
+        float l = cp[i].dx0 / G.vw * 2 - 1, r = cp[i].dx1 / G.vw * 2 - 1, t = 1 - cp[i].dy0 / G.gh * 2, b = 1 - cp[i].dy1 / G.gh * 2;
+        float u0 = cp[i].sx0 / G.gw, u1 = cp[i].sx1 / G.gw, v0 = cp[i].sy0 / G.gh, v1 = cp[i].sy1 / G.gh;
+        float q[16] = { l, t, u0, v0,  r, t, u1, v0,  l, b, u0, v1,  r, b, u1, v1 };
         glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof q, q);
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-    } else {
-        /* left two thirds in place (e.g. the opponent's condition bar in the lower panel) */
-        float r = (G.xoff + G.gw * 2 / 3.0f) / G.vw * 2 - 1, l = G.xoff / G.vw * 2 - 1;
-        float q[16] = { l, top, 0, v0,  r, top, 2 / 3.0f, v0,  l, bot, 0, v1,  r, bot, 2 / 3.0f, v1 };
-        glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof q, q);
-        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-        /* the head-up map: top-left corner of the screen, MAP_SCALE times its size */
-        int my0 = y0 > MAP_Y0 ? y0 : MAP_Y0, my1 = y1 + 1 < MAP_Y1 ? y1 + 1 : MAP_Y1;
-        if (my0 < my1) {
-            float dx0 = HUD_MARGIN, dx1 = HUD_MARGIN + (MAP_X1 - MAP_X0) * MAP_SCALE;
-            float dy0 = HUD_MARGIN + (my0 - MAP_Y0) * MAP_SCALE, dy1 = HUD_MARGIN + (my1 - MAP_Y0) * MAP_SCALE;
-            float ml = dx0 / G.vw * 2 - 1, mr = dx1 / G.vw * 2 - 1, mt = 1 - dy0 / G.gh * 2, mb = 1 - dy1 / G.gh * 2;
-            float mu0 = (float)MAP_X0 / G.gw, mu1 = (float)MAP_X1 / G.gw, mv0 = (float)my0 / G.gh, mv1 = (float)my1 / G.gh;
-            float m[16] = { ml, mt, mu0, mv0,  mr, mt, mu1, mv0,  ml, mb, mu0, mv1,  mr, mb, mu1, mv1 };
-            glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof m, m);
-            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-        }
     }
     gs_reset();
 }
@@ -1020,7 +900,7 @@ GAPI(grSstWinOpen, 28) {
 }
 GAPI(grBufferClear, 12) {
     sync_gl();
-    G.frame_3d = 0;
+    ws_frame_begin();
     float col[4]; unpack_color(ARG(0), col);
     glBindFramebuffer(GL_FRAMEBUFFER, G.fbo);
     glViewport(0, 0, G.fw, G.fh);
@@ -1172,7 +1052,7 @@ GAPI(grTexDownloadTable, 12) {
     return 0;
 }
 GAPI(grDrawTriangle, 12) {
-    if (getenv("C2_SKYSTACK") && G.in3d && !G.frame_3d && !(G.stw_hint & 4) && G.depth_mask) {
+    if (getenv("C2_SKYSTACK") && G.in3d && !ws_scene_drawn() && !(G.stw_hint & 4) && G.depth_mask) {
         static int n;
         if (n++ < 2) {
             char line[1024]; int o = 0;
@@ -1206,7 +1086,7 @@ GAPI(grLfbLock, 24) {
         glBindFramebuffer(GL_FRAMEBUFFER, G.fbo);
         glReadPixels(0, 0, G.fw, G.fh, GL_RGBA, GL_UNSIGNED_BYTE, tmp);
         for (int y = 0; y < G.gh; y++) for (int x = 0; x < G.gw; x++) {
-            uint32_t p = tmp[(size_t)(G.fh - 1 - y * G.scale) * G.fw + (int)((x + G.xoff) * G.scale)];
+            uint32_t p = tmp[(size_t)(G.fh - 1 - y * G.scale) * G.fw + (int)((x + ws_picture_x()) * G.scale)];
             uint16_t v = (uint16_t)((((p & 255) >> 3) << 11) | ((((p >> 8) & 255) >> 2) << 5) | (((p >> 16) & 255) >> 3));
             gw16(LFB_AT(x, y), v);
         }
@@ -1257,7 +1137,7 @@ GAPI(grLfbReadRegion, 28) {
     glBindFramebuffer(GL_FRAMEBUFFER, G.fbo);
     glReadPixels(0, 0, G.fw, G.fh, GL_RGBA, GL_UNSIGNED_BYTE, tmp);
     for (uint32_t y = 0; y < h; y++) for (uint32_t x = 0; x < w; x++) {
-        int sx = (int)((x0 + x + G.xoff) * G.scale), sy = G.fh - 1 - (int)(y0 + y) * G.scale;
+        int sx = (int)((x0 + x + ws_picture_x()) * G.scale), sy = G.fh - 1 - (int)(y0 + y) * G.scale;
         if (sx >= G.fw || sy < 0) continue;
         uint32_t p = tmp[(size_t)sy * G.fw + sx];
         gw16(data + y * stride + x * 2, (uint16_t)((((p & 255) >> 3) << 11) | ((((p >> 8) & 255) >> 2) << 5) | (((p >> 16) & 255) >> 3)));

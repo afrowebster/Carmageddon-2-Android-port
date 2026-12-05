@@ -4,7 +4,7 @@ CFLAGS = $(OPT) -g -fno-strict-aliasing -fwrapv -Wall -Wno-unused-label -Wno-unu
          -Wno-unused-function -Wno-parentheses-equality -Iruntime $(shell sdl2-config --cflags)
 LDLIBS = $(shell sdl2-config --libs) -lGLESv2 -lm -lpthread -lz
 GEN_SRC = $(wildcard gen/exe/*.c gen/bdd/*.c)
-RT_SRC = runtime/rt.c runtime/heap.c runtime/game_glue.c $(wildcard win32/*.c) c2/gamestate.c \
+RT_SRC = runtime/rt.c runtime/heap.c runtime/game_glue.c $(wildcard win32/*.c) c2/gamestate.c c2/widescreen.c c2/racescreen.c c2/touchcontrols.c c2/gamecontrols.c \
          platform/plat_sdl.c platform/settings.c platform/main_desktop.c platform/touch.c platform/audio.c
 OBJ = $(patsubst %.c,build/%.o,$(GEN_SRC) $(RT_SRC))
 
@@ -20,12 +20,32 @@ build/%.o: %.c runtime/*.h win32/*.h platform/*.h
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 # tests of single modules, through their interfaces (no game data needed)
-test: build/tests/gamestate_test
+test: build/tests/gamestate_test build/tests/widescreen_test build/tests/racescreen_test build/tests/touchcontrols_test build/tests/gamecontrols_test
 	build/tests/gamestate_test
+	build/tests/widescreen_test
+	build/tests/racescreen_test
+	build/tests/touchcontrols_test
+	build/tests/gamecontrols_test
 
 build/tests/gamestate_test: tests/gamestate_test.c c2/gamestate.c c2/gamestate.h runtime/*.h
 	@mkdir -p $(dir $@)
 	$(CC) $(OPT) -g -Wall -Iruntime -o $@ tests/gamestate_test.c c2/gamestate.c -lm
+
+build/tests/widescreen_test: tests/widescreen_test.c c2/widescreen.c c2/widescreen.h c2/gamestate.h runtime/*.h
+	@mkdir -p $(dir $@)
+	$(CC) $(OPT) -g -Wall -Iruntime -o $@ tests/widescreen_test.c c2/widescreen.c -lm
+
+build/tests/racescreen_test: tests/racescreen_test.c c2/racescreen.c c2/racescreen.h c2/widescreen.c c2/widescreen.h c2/gamestate.h
+	@mkdir -p $(dir $@)
+	$(CC) $(OPT) -g -Wall -Iruntime -o $@ tests/racescreen_test.c c2/racescreen.c c2/widescreen.c -lm
+
+build/tests/touchcontrols_test: tests/touchcontrols_test.c c2/touchcontrols.c c2/touchcontrols.h c2/racescreen.c c2/racescreen.h c2/widescreen.c c2/widescreen.h
+	@mkdir -p $(dir $@)
+	$(CC) $(OPT) -g -Wall -Iruntime -o $@ tests/touchcontrols_test.c c2/touchcontrols.c c2/racescreen.c c2/widescreen.c -lm
+
+build/tests/gamecontrols_test: tests/gamecontrols_test.c c2/gamecontrols.c c2/gamecontrols.h
+	@mkdir -p $(dir $@)
+	$(CC) $(OPT) -g -Wall -o $@ tests/gamecontrols_test.c c2/gamecontrols.c
 
 .PHONY: test clean
 clean:
