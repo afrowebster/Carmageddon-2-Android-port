@@ -39,7 +39,8 @@ int race_screen(int w, int h, RaceScreen *s) {
         float t = (195.0f + 48.0f * i) * 3.14159265f / 180.0f;
         b[RS_ARMOUR + i] = (RsDisc){ b[RS_COIN].x + 0.17f * cosf(t), b[RS_COIN].y - 0.17f * sinf(t), 0.06f };
     }
-    /* the performance readout: one line of text in the top-left corner */
-    s->readout = (WsRect){ 0.01f, 0.005f, 1.0f, 0.06f };
+    /* the Performance readout: one line of text (up to 0.84 wide), centred just under the game's top
+       HUD (which ends about a fifth of the way down), clear of the open BUY fan */
+    s->readout = (WsRect){ a / 2 - 0.42f, 0.215f, a / 2 + 0.42f, 0.265f };
     return 1;
 }

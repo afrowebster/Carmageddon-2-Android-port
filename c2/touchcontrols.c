@@ -103,8 +103,12 @@ static void move(Finger *f, float x, float y, float nx, float ny, int race) {
     if (f->btn >= 0 && kind(f->btn) == FAN_ITEM) return;
     /* sliding a finger between buttons (e.g. steer left -> right), or onto one */
     if (b != f->btn && b >= 0 && race_only(b) && kind(b) == HOLD) {
-        if (b == f->btn2) { f->btn2 = f->btn; f->btn = b; }    /* slid onto the chord partner: keep both */
-        else { press(f->btn, 0); f->btn = b; press(b, 1); }
+        /* press the new button (and its chord partner) before letting go of the old ones, so a button
+           held both before and after (gas, sliding into the gas + use chord) is never let go */
+        int c = chord_of(b, x, y);
+        press(b, 1); press(c, 1);
+        press(f->btn, 0); press(f->btn2, 0);
+        f->btn = b; f->btn2 = c;
     }
     if (f->btn < 0) return;
     /* slid off every button, far from its own: let go */

@@ -153,7 +153,7 @@ static uint32_t dsb_GetCurrentPosition(CPU *c) {
     uint32_t p = b->size ? bytes_pos(b) % b->size : 0;
     plat_audio_unlock();
     uint32_t lead = (uint32_t)((uint64_t)b->freq * b->ch * (b->bits / 8) * 20 / 1000);
-    lead -= lead % (b->ch * (b->bits / 8) ? b->ch * (b->bits / 8) : 1);
+    { int frame = b->ch * (b->bits / 8); if (frame > 0) lead -= lead % frame; }   /* whole sample frames */
     if (ARG(1)) gw32(ARG(1), p);
     if (ARG(2)) gw32(ARG(2), b->size ? (p + lead) % b->size : 0);
     return DS_OK;

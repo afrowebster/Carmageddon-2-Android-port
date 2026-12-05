@@ -10,11 +10,11 @@
 #include "../c2/gamestate.h"
 #include "../c2/racescreen.h"
 #include "../c2/touchcontrols.h"
+#include "../win32/framestats.h"
 #include "../c2/gamecontrols.h"
 #include <zlib.h>
 #include "touch_atlas.h"
 
-extern void glide_perf(float *fps, float *game, float *gl, float *swap);
 
 /* each button's Game control and artwork */
 static const struct { int control, art; } BTN[RS_NBUTTONS] = {
@@ -202,13 +202,15 @@ void touch_draw(void) {
     glUniform2f(u_sc, 2.0f / scr.aspect, 2.0f);
     int race = c2_in_race();
     if (tc_readout_shown()) {
-        float fps, game, gl, sw; glide_perf(&fps, &game, &gl, &sw);
+        float fps, game, gl, sw; fs_readout(&fps, &game, &gl, &sw);
         char line[96];
         char cap[16]; if (plat_fps_cap()) snprintf(cap, sizeof cap, "%d", plat_fps_cap()); else snprintf(cap, sizeof cap, "UNLIMIT");
         snprintf(line, sizeof line, "FPS %.0f  CAP %s  GAME %.1f  GL %.1f  SWAP %.1f", fps, cap, game, gl, sw);
         const WsRect *r = &scr.readout;
-        quad(r->x0, r->y0, r->x0 + strlen(line) * 0.016f + 0.01f, r->y1); flushdraw(0, 0, 0, 0.6f);
-        text(r->x0 + 0.01f, r->y0 + 0.01f, 0.008f, line); flushdraw(1, 1, 0.3f, 1);
+        const float px = 0.004f;   /* font pixel: 4 per character, 5 high */
+        float w = strlen(line) * 4 * px + 0.02f, x0 = (r->x0 + r->x1 - w) / 2;   /* centred in its place */
+        quad(x0, r->y0, x0 + w, r->y1); flushdraw(0, 0, 0, 0.6f);
+        text(x0 + 0.01f + px / 2, (r->y0 + r->y1 - 5 * px) / 2, px, line); flushdraw(1, 1, 0.3f, 1);
     }
     if (nbatch) {
         glBufferData(GL_ARRAY_BUFFER, nbatch * 4, batch, GL_STREAM_DRAW);

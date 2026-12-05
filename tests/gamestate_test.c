@@ -8,8 +8,11 @@
 #include "../c2/gamestate.h"
 
 uint8_t *g_mem;
-static char last_log[512];
-void rt_log(const char *fmt, ...) { va_list ap; va_start(ap, fmt); vsnprintf(last_log, sizeof last_log, fmt, ap); va_end(ap); }
+static char last_log[512], all_log[8192];
+void rt_log(const char *fmt, ...) {
+    va_list ap; va_start(ap, fmt); vsnprintf(last_log, sizeof last_log, fmt, ap); va_end(ap);
+    size_t n = strlen(all_log); snprintf(all_log + n, sizeof all_log - n, "%s\n", last_log);
+}
 void rt_commit(uint32_t lo, uint32_t hi) { (void)lo; (void)hi; }
 static uint32_t heap_top = GUEST_HEAP_LO + 0x100000;
 uint32_t gheap_top(void) { return heap_top; }
@@ -107,12 +110,39 @@ static void test_camera_aspect(void) {
     CHECK(gr16(SKY_FOV) == 0);
 }
 
+static void test_debug_scans(void) {
+    reset_memory();
+    /* a frame counter going up by 5 and a timer going down by 7; a value moving by 1 and one jumping are not logged */
+    all_log[0] = 0;
+    for (int f = 0; f < 4; f++) {
+        gw32(0x600000, 100 + 5 * f); gw32(0x600010, 1000 - 7 * f); gw32(0x600020, f); gw32(0x600030, f * f * 10);
+        c2_debug_scan_counters();
+    }
+    CHECK(strstr(all_log, "SCAN 00600000 += 5 5 5 (now 115)") != NULL);
+    CHECK(strstr(all_log, "SCAN 00600010 -= 7 7 7 (now 979)") != NULL);
+    CHECK(!strstr(all_log, "00600020") && !strstr(all_log, "00600030"));
+    /* only once */
+    all_log[0] = 0; c2_debug_scan_counters();
+    CHECK(all_log[0] == 0);
+    /* camera data in the heap (hither 0.1, yon 1000, aspect 4/3) and a global pointing at it */
+    reset_memory();
+    uint32_t cam = GUEST_HEAP_LO + 0x100;
+    gwf(cam + 8, 0.1f); gwf(cam + 12, 1000); gwf(cam + 16, 4 / 3.0f);
+    gw32(0x650000, cam);
+    all_log[0] = 0;
+    c2_debug_log_cameras();
+    char want[64]; snprintf(want, sizeof want, "RD camera data %08x", cam);
+    CHECK(strstr(all_log, want) != NULL);
+    CHECK(strstr(all_log, "RD   ptr at 00650000") != NULL);
+}
+
 int main(void) {
     g_mem = mmap(NULL, 1ull << 32, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     assert(g_mem != MAP_FAILED);
     test_in_race();
     test_hook_list();
     test_camera_aspect();
+    test_debug_scans();
     printf(fails ? "gamestate: %d failed\n" : "gamestate: ok\n", fails);
     return fails != 0;
 }

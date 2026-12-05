@@ -57,7 +57,9 @@ static void test_screen(int w, int h) {
         }
     }
     CHECK(!rects_overlap(s.head_up_map, s.held_power_up));
-    /* (the performance readout is a diagnostic overlay: it may cover the Head-up map) */
+    /* the Performance readout covers no HUD piece */
+    CHECK(!rects_overlap(s.readout, s.head_up_map));
+    CHECK(!rects_overlap(s.readout, s.held_power_up));
     /* the Held power-up sits between repair/recover and the steering arrows */
     CHECK(s.held_power_up.y0 >= s.button[RS_REPAIR].y + s.button[RS_REPAIR].r);
     CHECK(s.held_power_up.y1 <= s.button[RS_LEFT].y - s.button[RS_LEFT].r);

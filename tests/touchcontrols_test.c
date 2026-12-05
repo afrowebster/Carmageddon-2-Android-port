@@ -78,6 +78,7 @@ static void test_gas_use_chord(void) {
     CHECK(down[RS_GAS] && !down[RS_USE]);
     at(TC_MOVE, 1, x, y);           /* and rejoins */
     CHECK(down[RS_GAS] && down[RS_USE]);
+    CHECK(presses[RS_GAS] == 1);    /* gas was held all along, never let go for a moment */
     at(TC_UP, 1, x, y);
     CHECK(keys_down() == 0);
 }
@@ -173,13 +174,14 @@ static void test_readout(void) {
     at(TC_DOWN, 3, 1.4f, 0.5f);     /* three fingers toggle it */
     CHECK(tc_readout_shown());
     at(TC_UP, 1, 1.0f, 0.5f); at(TC_UP, 2, 1.2f, 0.5f); at(TC_UP, 3, 1.4f, 0.5f);
-    at(TC_DOWN, 1, 0.5f, 0.03f);    /* tap it: next frame cap */
+    const float rx = (scr.readout.x0 + scr.readout.x1) / 2, ry = (scr.readout.y0 + scr.readout.y1) / 2;
+    at(TC_DOWN, 1, rx, ry);         /* tap it: next Frame cap */
     CHECK(taps == 1 && keys_down() == 0);
-    at(TC_UP, 1, 0.5f, 0.03f);
+    at(TC_UP, 1, rx, ry);
     reset(0);
-    at(TC_DOWN, 1, 0.5f, 0.03f);    /* hidden: no tap */
+    at(TC_DOWN, 1, rx, ry);         /* hidden: no tap */
     CHECK(taps == 0);
-    at(TC_UP, 1, 0.5f, 0.03f);
+    at(TC_UP, 1, rx, ry);
 }
 
 int main(void) {

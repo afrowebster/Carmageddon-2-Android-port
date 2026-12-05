@@ -24,7 +24,7 @@ typedef struct {
                                    (no race has started, so the buttons placed by them aren't shown) */
     WsRect head_up_map, held_power_up;
     RsDisc button[RS_NBUTTONS]; /* as drawn; the touch zone is a bit larger (c2/touchcontrols.h) */
-    WsRect readout;             /* the performance readout: drawn from its top-left, tapped anywhere in it */
+    WsRect readout;             /* the Performance readout: drawn from its top-left, tapped anywhere in it */
 } RaceScreen;
 
 /* the Race screen for a screen of screen_w x screen_h pixels; 0 if that size is not valid */

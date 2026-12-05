@@ -14,6 +14,8 @@
 #include "../platform/plat.h"
 #include "../c2/widescreen.h"
 #include "glidedraw.h"
+#include "framestats.h"
+#include "../c2/gamestate.h"
 
 /* ------------------------------------------------------------------ state */
 #define TMU_MEM (4u << 20)
@@ -50,7 +52,6 @@ static struct {
     uint32_t frames;
     int in3d;
     size_t vbo_off;
-    uint32_t st_draws, st_uploads, st_downloads, st_pal, st_tris;   /* per-second statistics */
     /* the render target is vw x gh game pixels, laid out by the Widescreen view (c2/widescreen.h) */
     int vw;
 } G;
@@ -165,9 +166,6 @@ static int prof = -1;
 /* frame timing for the on-screen performance readout */
 #include <time.h>
 static inline uint64_t now_us(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (uint64_t)ts.tv_sec * 1000000ull + ts.tv_nsec / 1000; }
-static uint64_t perf_gl_us, perf_swap_us;            /* accumulated this frame */
-static float perf_fps, perf_game_ms, perf_gl_ms, perf_swap_ms;  /* smoothed, for display */
-void glide_perf(float *fps, float *game, float *gl, float *swap) { *fps = perf_fps; *game = perf_game_ms; *gl = perf_gl_ms; *swap = perf_swap_ms; }
 void rt_prof_report_reset(void);
 static uint32_t prof_t(void) { return plat_ticks(); }
 
@@ -302,7 +300,7 @@ static TexEnt *tex_get(void) {
         if (e->last_use < lru->last_use) lru = e;
     }
     TexEnt *e = free_e ? free_e : lru;
-    G.st_uploads++;
+    fs_add((FsCounts){ .decodes = 1 });
     if (e->tex) gd_submit();   /* recorded draws may still use the texture being replaced */
     if (!e->tex) glGenTextures(1, &e->tex);
     e->addr = G.src_addr; e->fmt = G.src_fmt; e->large_lod = G.src_large; e->small_lod = G.src_small;
@@ -421,7 +419,7 @@ static void apply(const GdState *d) {
 static int gl_timing;
 static uint64_t gl_t0;
 static void gl_time_begin(void) { if (!gl_timing++) gl_t0 = now_us(); }
-static void gl_time_end(void) { if (!--gl_timing) perf_gl_us += now_us() - gl_t0; }
+static void gl_time_end(void) { if (!--gl_timing) fs_gl_us(now_us() - gl_t0); }
 
 /* upload the recorded vertices once and issue the recorded draws */
 static void sink_submit(const GdDraw *cmds, int ncmds, const GdVtx *verts, int nverts) {
@@ -438,9 +436,9 @@ static void sink_submit(const GdDraw *cmds, int ncmds, const GdVtx *verts, int n
     for (int i = 0; i < ncmds; i++) {
         apply(&cmds[i].st);
         glDrawArrays(cmds[i].prim, cmds[i].first, cmds[i].count);
-        G.st_tris += cmds[i].count / 3;
+        fs_add((FsCounts){ .tris = cmds[i].count / 3 });
     }
-    G.st_draws += ncmds;
+    fs_add((FsCounts){ .draws = ncmds });
     gl_time_end();
 }
 
@@ -460,8 +458,11 @@ static void sink_recording(const GdVtx *v, int nv) {
     const GdGlide *g = gd_glide();
     if (race_dump == 1) {
         float x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9, w0 = 1e9, w1 = -1e9;
-        for (int i = 0; i < nv; i++) { const HVtx *p = &v[i]; if (p->x < x0) x0 = p->x; if (p->x > x1) x1 = p->x; if (p->y < y0) y0 = p->y; if (p->y > y1) y1 = p->y;
-            if (p->oow < w0) w0 = p->oow; if (p->oow > w1) w1 = p->oow; }
+        for (int i = 0; i < nv; i++) {
+            const HVtx *p = &v[i];
+            x0 = fminf(x0, p->x); x1 = fmaxf(x1, p->x); y0 = fminf(y0, p->y); y1 = fmaxf(y1, p->y);
+            w0 = fminf(w0, p->oow); w1 = fmaxf(w1, p->oow);
+        }
         static int seq;
         LOG("RD #%d n=%d prim=%x depth=%d/%d/%d blend=%d/%d/%d/%d tc=%d cc=%d/%d/%d/%d/%d ac=%d/%d/%d/%d/%d tex=%x fmt=%d lod=%d-%d asp=%d chroma=%d fog=%d afn=%d/%.0f bbox=%.0f,%.0f-%.0f,%.0f oow=%g..%g stw=%x rgba0=%.0f,%.0f,%.0f,%.0f",
             seq, nv, g->prim, g->depth_mode, g->depth_func, g->depth_mask, g->blend_s, g->blend_d, g->blend_as, g->blend_ad, g->tc_mode,
@@ -545,44 +546,15 @@ static void present_(void) {
         if (race_dump == 1) {
             race_dump = 2; LOG("RD end of frame");
             { char pth[1200]; snprintf(pth, sizeof pth, "%s/rd_frame.ppm", g_save_dir); glide_screenshot(pth); }
-            /* camera data blocks (aspect 4/3 at +0x10) and who points at them, two levels deep */
-            extern uint32_t gheap_top(void);
-            uint32_t ranges[2][2] = { { 0x58f000, 0x7a2000 }, { 0x30000000, gheap_top() } };
-            uint32_t cams[8]; int nc = 0;
-            for (uint32_t a = 0x30000000; a + 4 <= gheap_top() && nc < 8; a += 4) {
-                float f = grf(a);
-                if (f > 1.3333f && f < 1.33337f && grf(a - 4) > 1 && grf(a - 8) > 0 && grf(a - 8) < 1) cams[nc++] = a - 0x10;
-            }
-            for (int k = 0; k < nc; k++) {
-                LOG("RD camera data %08x", cams[k]);
-                for (int r = 0; r < 2; r++) for (uint32_t a = ranges[r][0]; a + 4 <= ranges[r][1]; a += 4) if (gr32(a) == cams[k]) {
-                    LOG("RD   ptr at %08x", a);
-                    for (int r2 = 0; r2 < 2; r2++) for (uint32_t a2 = ranges[r2][0]; a2 + 4 <= ranges[r2][1]; a2 += 4) {
-                        uint32_t v = gr32(a2);
-                        if (v <= a && a - v < 0x100) LOG("RD     ptr to %08x(+%x) at %08x", v, a - v, a2);
-                    }
-                }
-            }
+            c2_debug_log_cameras();
         }
         if (env && !race_dump && G.in3d && ++n3d == (getenv("C2_RACEDUMP_AT") ? atoi(getenv("C2_RACEDUMP_AT")) : 50)) { race_dump = 1; LOG("RD frame %u", G.frames); }
     }
     {
         { extern void plat_vclock_frame(void); plat_vclock_frame(); }
-        {   /* C2_SCANVARS=frame: at that frame and the next few, log small integers in the game's globals that are the same every frame (frame-period candidates) */
+        {   /* C2_SCANVARS=frame: from that frame, look for frame-period counters in the game's globals */
             static int at = -1; if (at < 0) at = getenv("C2_SCANVARS") ? atoi(getenv("C2_SCANVARS")) : 0;
-            static uint32_t snap[4][0x220000 / 4]; static int ns;
-            if (at && (int)G.frames >= at && ns < 4) {
-                for (uint32_t a = 0x58f000; a < 0x7a2000; a += 4) snap[ns][(a - 0x58f000) / 4] = gr32(a);
-                if (++ns == 4) {
-                    for (uint32_t a = 0x58f000; a < 0x7a2000; a += 4) {
-                        uint32_t i = (a - 0x58f000) / 4;
-                        uint32_t d1 = snap[1][i] - snap[0][i], d2 = snap[2][i] - snap[1][i], d3 = snap[3][i] - snap[2][i];
-                        if (d1 >= 3 && d1 <= 40 && d2 >= 3 && d2 <= 40 && d3 >= 3 && d3 <= 40) LOG("SCAN %08x += %u %u %u (now %u)", a, d1, d2, d3, snap[3][i]);
-                        uint32_t e1 = -d1, e2 = -d2, e3 = -d3;   /* decreasing (count-down timers) */
-                        if (e1 >= 3 && e1 <= 40 && e2 >= 3 && e2 <= 40 && e3 >= 3 && e3 <= 40) LOG("SCAN %08x -= %u %u %u (now %d)", a, e1, e2, e3, (int)snap[3][i]);
-                    }
-                }
-            }
+            if (at && (int)G.frames >= at) c2_debug_scan_counters();
         }
         {   /* C2_VSHOT=ms,ms,...: screenshots at these game-clock times (ms since start) */
             static const char *vs = (const char *)1; static int vi;
@@ -597,39 +569,21 @@ static void present_(void) {
         uint64_t ts = now_us();
         plat_swap();
         uint64_t te = now_us();
-        perf_swap_us += te - ts;
-        /* per-frame split: game code (everything else), GL submission, swap (waiting for the GPU / vsync) */
-        static uint64_t last;
-        if (last) {
-            float frame = (te - last) / 1000.0f, gl = perf_gl_us / 1000.0f, sw = perf_swap_us / 1000.0f;
-            float a = 0.1f;
-            perf_fps += a * (1000.0f / (frame > 0.1f ? frame : 0.1f) - perf_fps);
-            perf_gl_ms += a * (gl - perf_gl_ms);
-            perf_swap_ms += a * (sw - perf_swap_ms);
-            perf_game_ms += a * (frame - gl - sw - perf_game_ms);
+        FsReport r;
+        if (fs_frame(te - ts, te, plat_ticks(), &r)) {
+            extern double rt_prof_api_ms(void); extern int g_prof_api;
+            char api[48] = "";
+            if (g_prof_api) snprintf(api, sizeof api, ", %.1f ms in APIs", rt_prof_api_ms() / r.frames);
+            LOG("fps %.1f (per frame: %u draws, %u tris, %u texture decodes, %u downloads, %u palette changes%s, %.1f ms total)",
+                r.fps, r.per_frame.draws, r.per_frame.tris, r.per_frame.decodes, r.per_frame.downloads, r.per_frame.palettes,
+                api, r.ms_per_frame);
         }
-        last = te; perf_gl_us = perf_swap_us = 0;
     }
     { static int slow = -1; if (slow < 0) slow = getenv("C2_SLOW") ? atoi(getenv("C2_SLOW")) : 0; if (slow) plat_sleep(slow); }  /* test: emulate a slow device */
     G.frames++;
     { static uint32_t last; uint32_t now = prof_t(); extern void rt_prof_report(void);
       if (prof > 0 && last && now - last > 200) { static int n; if (n++ < 50) { LOG("prof: frame %u took %u ms", G.frames, now - last); rt_prof_report(); } }
       last = now; }
-    {
-        static uint32_t t0, f0;
-        uint32_t now = plat_ticks();
-        if (!t0) { t0 = now; f0 = G.frames; }
-        if (now - t0 >= 5000) {
-            uint32_t nf = G.frames - f0 ? G.frames - f0 : 1;
-            extern double rt_prof_api_ms(void); extern int g_prof_api;
-            double api = g_prof_api ? rt_prof_api_ms() / nf : 0;
-            LOG("fps %.1f (per frame: %u draws, %u tris, %u texture decodes, %u downloads, %u palette changes%s%.1f ms in APIs, %.1f ms total)",
-                (G.frames - f0) * 1000.0 / (now - t0), G.st_draws / nf, G.st_tris / nf, G.st_uploads / nf, G.st_downloads / nf, G.st_pal / nf,
-                g_prof_api ? "; " : "", api, (now - t0) / (double)nf);
-            G.st_draws = G.st_tris = G.st_uploads = G.st_downloads = G.st_pal = 0;
-            t0 = now; f0 = G.frames;
-        }
-    }
 }
 
 
@@ -845,7 +799,7 @@ GAPI(grTexDownloadMipMap, 16) {
     uint32_t n = mip_size(small, large, aspect, fmt);
     if (addr + n > TMU_MEM) { LOG("grTexDownloadMipMap out of range %x+%x", addr, n); return 0; }
     memcpy(G.tmu + addr, GPTR(data), n);
-    G.st_downloads++;
+    fs_add((FsCounts){ .downloads = 1 });
     tex_invalidate(addr, addr + n);
     return 0;
 }
@@ -861,7 +815,7 @@ GAPI(grTexDownloadTable, 12) {
     STATE();
     if (ARG(1) == 2) {   /* GR_TEXTABLE_PALETTE */
         const uint32_t *p = GPTR(ARG(2));
-        if (memcmp(G.pal, p, 1024)) { memcpy(G.pal, p, 1024); G.palgen++; G.st_pal++; }
+        if (memcmp(G.pal, p, 1024)) { memcpy(G.pal, p, 1024); G.palgen++; fs_add((FsCounts){ .palettes = 1 }); }
     }
     return 0;
 }

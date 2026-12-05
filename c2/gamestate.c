@@ -68,3 +68,47 @@ void rt_hook(CPU *c, uint32_t at) {
 }
 
 void game_init(void) {}
+
+/* ------------------------------------------------------------------ debugging */
+#define GAME_DATA_LO 0x58f000u   /* the game's globals */
+#define GAME_DATA_HI 0x7a2000u
+
+void c2_debug_log_cameras(void) {
+    uint32_t ranges[2][2] = { { GAME_DATA_LO, GAME_DATA_HI }, { GUEST_HEAP_LO, gheap_top() } };
+    uint32_t cams[8]; int nc = 0;
+    for (uint32_t a = GUEST_HEAP_LO; a + 4 <= gheap_top() && nc < 8; a += 4) {
+        float f = grf(a);
+        if (f > 1.3333f && f < 1.33337f && grf(a - 4) > 1 && grf(a - 8) > 0 && grf(a - 8) < 1) cams[nc++] = a - CAMERA_ASPECT;
+    }
+    for (int k = 0; k < nc; k++) {
+        LOG("RD camera data %08x", cams[k]);
+        for (int r = 0; r < 2; r++)
+            for (uint32_t a = ranges[r][0]; a + 4 <= ranges[r][1]; a += 4) {
+                if (gr32(a) != cams[k]) continue;
+                LOG("RD   ptr at %08x", a);
+                for (int r2 = 0; r2 < 2; r2++)
+                    for (uint32_t a2 = ranges[r2][0]; a2 + 4 <= ranges[r2][1]; a2 += 4) {
+                        uint32_t v = gr32(a2);
+                        if (v <= a && a - v < 0x100) LOG("RD     ptr to %08x(+%x) at %08x", v, a - v, a2);
+                    }
+            }
+    }
+}
+
+void c2_debug_scan_counters(void) {
+    enum { N = (GAME_DATA_HI - GAME_DATA_LO) / 4 };
+    static uint32_t (*snap)[N]; static int ns;
+    if (ns >= 4) return;
+    if (!snap) snap = malloc(sizeof *snap * 4);
+    for (uint32_t i = 0; i < N; i++) snap[ns][i] = gr32(GAME_DATA_LO + 4 * i);
+    if (++ns < 4) return;
+#define STEP(d) ((d) >= 3 && (d) <= 40)
+    for (uint32_t i = 0; i < N; i++) {
+        uint32_t a = GAME_DATA_LO + 4 * i;
+        uint32_t d1 = snap[1][i] - snap[0][i], d2 = snap[2][i] - snap[1][i], d3 = snap[3][i] - snap[2][i];
+        if (STEP(d1) && STEP(d2) && STEP(d3)) LOG("SCAN %08x += %u %u %u (now %u)", a, d1, d2, d3, snap[3][i]);
+        if (STEP(-d1) && STEP(-d2) && STEP(-d3)) LOG("SCAN %08x -= %u %u %u (now %d)", a, -d1, -d2, -d3, (int)snap[3][i]);
+    }
+#undef STEP
+    free(snap); snap = NULL;
+}

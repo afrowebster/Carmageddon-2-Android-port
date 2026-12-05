@@ -15,3 +15,10 @@ int c2_set_camera_aspect(float aspect);
 /* called by the lifted game code at each address in tools/hooks.txt */
 void rt_hook(CPU *c, uint32_t at);
 void game_init(void);
+
+/* debugging: log what in game memory looks like race camera data (aspect 4/3 at +0x10) and the
+   pointers to it, two levels deep (C2_RACEDUMP) */
+void c2_debug_log_cameras(void);
+/* debugging: call once a frame; on the 4th call, logs the game's globals that changed by a small
+   step (3..40) the same way at each call: frame-period counters and count-down timers (C2_SCANVARS) */
+void c2_debug_scan_counters(void);
