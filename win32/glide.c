@@ -11,6 +11,7 @@
 #include <math.h>
 #include "win32.h"
 #include "../platform/plat.h"
+#include "../c2/gamestate.h"
 
 /* ------------------------------------------------------------------ state */
 #define TMU_MEM (4u << 20)
@@ -723,32 +724,6 @@ static void cull_and_push(uint32_t a, uint32_t b, uint32_t cc) {
 static int lfb_dirty;
 static void lfb_overlay(void);
 
-/* Hor+ widescreen: give the race cameras a wider aspect. The game keeps its camera actors in two
-   globals; each actor's camera data (BRender br_camera) is at +0x5c, its aspect at +0x10. */
-static int widen_cameras(void) {
-    extern uint32_t gheap_top(void);
-    static const uint32_t globals[] = { 0x74c7b0, 0x74c7b4 };
-    int n = 0;
-    float want = (float)G.gw / G.gh * G.wide_k;
-    for (int i = 0; i < 2; i++) {
-        uint32_t actor = gr32(globals[i]);
-        if (actor < GUEST_HEAP_LO || actor + 0x60 > gheap_top()) continue;
-        uint32_t cam = gr32(actor + 0x5c);
-        if (cam < GUEST_HEAP_LO || cam + 0x20 > gheap_top()) continue;
-        float hither = grf(cam + 8), yon = grf(cam + 0xc), asp = grf(cam + 0x10);
-        if (!(hither > 0 && hither < 10 && yon > hither && asp > 1.0f && asp < 4.0f)) continue;
-        if (asp != want) {
-            gwf(cam + 0x10, want);
-            /* the sky model (a slice of a cylinder) is built for the camera's field of view and aspect,
-               and rebuilt only when the field of view or yon changes: invalidate its cached field of
-               view so the game rebuilds it for the wider view */
-            gw16(0x67c4ac, 0xffff);
-        }
-        n++;
-    }
-    return n > 0;
-}
-
 static void present_(void);
 static void present(void) {
     sync_gl();
@@ -777,12 +752,12 @@ static void present_(void) {
     glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, G.fbtex);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     gs_reset();
-    /* a frame with plenty of depth-written triangles is a race (vs. menus / videos) */
+    /* a frame with plenty of depth-written triangles shows 3D (used only by the debug dumps below) */
     G.in3d = G.tri3d > 40;
-    /* widescreen race treatment only while the race loop runs: menus, the pause screen and the
-       post-race wrecks gallery also draw 3D (and have their own LFB content) */
-    { extern int game_racing(void);
-      G.race_wide = G.in3d && G.wide_k > 1.001f && game_racing() && widen_cameras(); }
+    /* widescreen race treatment only In race (menus, the pause screen and the post-race wrecks gallery
+       also draw 3D, and have their own LFB content), and only once the race cameras are widened */
+    c2_frame_shown();
+    G.race_wide = G.wide_k > 1.001f && c2_in_race() && c2_set_camera_aspect((float)G.gw / G.gh * G.wide_k);
     {
         static int env = -1, n3d;
         if (env < 0) env = getenv("C2_RACEDUMP") != NULL;
@@ -877,7 +852,6 @@ static void present_(void) {
     }
 }
 
-int glide_in_3d(void) { return G.in3d; }
 
 /* window coordinates (0..1) -> game pixel coordinates; 0 when outside the game picture */
 int glide_to_game(float nx, float ny, int *gx, int *gy) {

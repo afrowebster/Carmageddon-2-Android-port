@@ -189,7 +189,9 @@ the APK in pure Python (APK Signature Scheme v2).
   pointers in data, jump tables), keeps the 8 registers in C locals, computes flags lazily, emulates the
   x87 FPU (with exact 64-bit integer loads/stores) and routes indirect calls through a dispatch table.
   `tools/patches.txt` holds byte patches applied before lifting, `tools/hooks*.txt` call into
-  `win32/gamehacks.c` at given addresses.
+  `c2/gamestate.c` at given addresses.
+* `c2/` — the game state the port reads and changes at run time (whether the game is in a race, the
+  hooks, the race cameras' aspect); `GLOSSARY.md` names the game concepts. `make test` runs its tests.
 * `runtime/` — guest memory (a 4 GB reserved region; guest pointers are 32-bit offsets), PE loader,
   dispatch, FPU helpers, guest heap; `game_glue.c` is the entry point of `libgame.so`.
 * `win32/` — the parts of Windows the game uses: files, heap, threads, windows and messages, DirectSound

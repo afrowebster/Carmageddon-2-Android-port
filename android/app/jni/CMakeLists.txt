@@ -31,7 +31,7 @@ endif()
 
 file(GLOB WIN32_SRC ${ROOT}/win32/*.c)
 set(RT_SRC
-    ${ROOT}/runtime/rt.c ${ROOT}/runtime/heap.c ${WIN32_SRC}
+    ${ROOT}/runtime/rt.c ${ROOT}/runtime/heap.c ${WIN32_SRC} ${ROOT}/c2/gamestate.c
     ${ROOT}/platform/plat_sdl.c ${ROOT}/platform/settings.c ${ROOT}/platform/touch.c ${ROOT}/platform/audio.c
     ${ROOT}/platform/main_android.c)
 
