@@ -64,5 +64,9 @@ The three **Touch controls** (Armour, Power, Offensive) that fan out around the 
 Two **Touch controls** pressed by one finger where their touch zones meet: accelerate with use power-up, or accelerate with handbrake.
 
 **Performance readout**:
-The one-line frame-rate and timing display in the top-left corner; tapping it changes the frame-rate cap.
+The one-line frame-rate and timing display in the top-left corner; tapping it changes the **Frame cap**.
 _Avoid_: perf overlay, FPS counter
+
+**Frame cap**:
+The most frames per second the game is shown at: 30, 60, 120 or unlimited. Remembered between runs; changed by tapping the **Performance readout** or pressing F9.
+_Avoid_: fps limit, frame limiter

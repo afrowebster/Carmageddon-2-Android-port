@@ -5,12 +5,16 @@
 #include "plat.h"
 #include "../c2/widescreen.h"
 #include "../c2/gamecontrols.h"
+#include "framepacing.h"
 
 static SDL_Window *win;
 static SDL_GLContext glc;
 static uint32_t t0;
 int g_plat_w = 640, g_plat_h = 480;
 static int g_win_w, g_win_h;
+
+static void swap_interval(int n);
+static void save_cap(int cap);
 
 void plat_init(void) {
     SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
@@ -19,47 +23,26 @@ void plat_init(void) {
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_TIMER | SDL_INIT_GAMECONTROLLER | SDL_INIT_SENSOR) < 0)
         rt_fatal("SDL_Init: %s", SDL_GetError());
     t0 = SDL_GetTicks();
+    fp_init((FpOut){ swap_interval, save_cap }, !getenv("C2_NOVSYNC"), getenv("C2_VCLOCK") ? atoi(getenv("C2_VCLOCK")) : 0);
 }
 
-/* C2_VCLOCK=fps (testing): the game's clock advances exactly 1/fps seconds per frame (plus 1 us per
-   clock read, so waiting loops still progress), whatever the real frame rate. Lets a slow machine
-   behave, for the game, like one running at any frame rate. */
-static int vclock_fps = -1;
-static uint64_t vclock_us;
-int plat_vclock(void) { if (vclock_fps < 0) vclock_fps = getenv("C2_VCLOCK") ? atoi(getenv("C2_VCLOCK")) : 0; return vclock_fps; }
-void plat_vclock_frame(void) { if (plat_vclock() > 0) vclock_us += 1000000ull / vclock_fps; }
-uint64_t plat_time_us(void) {
-    if (plat_vclock() > 0) return 100000000ull + vclock_us++;
-    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000000ull + ts.tv_nsec / 1000;
-}
-uint32_t plat_ticks(void) {
-    if (plat_vclock() > 0) return (uint32_t)(100000 + vclock_us / 1000);
-    return SDL_GetTicks() - t0 + 100000;
-}
+/* C2_VCLOCK=fps (testing): the virtual clock, see framepacing.h */
+int plat_vclock(void) { return fp_virtual(); }
+void plat_vclock_frame(void) { fp_virtual_frame(); }
+static uint64_t real_us(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (uint64_t)ts.tv_sec * 1000000ull + ts.tv_nsec / 1000; }
+uint64_t plat_time_us(void) { return fp_virtual() ? fp_virtual_us() : real_us(); }
+uint32_t plat_ticks(void) { return fp_virtual() ? fp_virtual_ms() : SDL_GetTicks() - t0 + 100000; }
 void plat_sleep(uint32_t ms) { SDL_Delay(ms); }
 
-/* frame rate cap: 30, 60, 120 or 0 = unlimited (setting "fpscap"). The vsync interval is chosen to
-   match the display (120 Hz: 30 -> 4, 60 -> 2, 120 -> 1); unlimited turns vsync off. */
-static int fps_cap = 60, display_hz = 60;
-int plat_fps_cap(void) { return fps_cap; }
-void plat_set_fps_cap(int cap) {
-    if (cap != 30 && cap != 60 && cap != 120 && cap != 0) cap = 60;
-    fps_cap = cap;
-    setting_set_int("fpscap", cap);
-    int interval = 0;
-    if (cap > 0 && !getenv("C2_NOVSYNC")) {
-        interval = (display_hz + cap / 2) / cap;   /* refreshes per frame */
-        if (interval < 1) interval = 1;
-    }
-    if (SDL_GL_SetSwapInterval(interval) != 0 && interval > 1) SDL_GL_SetSwapInterval(1);
-    LOG("frame rate cap %d (display %d Hz, swap interval %d)", cap, display_hz, interval);
+/* the Frame cap (setting "fpscap"), see framepacing.h */
+static void swap_interval(int n) {
+    if (SDL_GL_SetSwapInterval(n) != 0 && n > 1) SDL_GL_SetSwapInterval(1);
+    LOG("frame rate cap %d (swap interval %d)", fp_cap(), n);
 }
-void plat_cycle_fps_cap(void) {
-    static const int caps[] = { 30, 60, 120, 0 };
-    int i = 0; while (i < 4 && caps[i] != fps_cap) i++;
-    plat_set_fps_cap(caps[(i + 1) % 4]);
-}
+static void save_cap(int cap) { setting_set_int("fpscap", cap); }
+int plat_fps_cap(void) { return fp_cap(); }
+void plat_set_fps_cap(int cap) { fp_set_cap(cap); }
+void plat_cycle_fps_cap(void) { fp_cycle_cap(); }
 
 int plat_create_gl(int w, int h) {
     g_plat_w = w; g_plat_h = h;
@@ -93,8 +76,8 @@ int plat_create_gl(int w, int h) {
     SDL_GL_MakeCurrent(win, glc);
     {
         SDL_DisplayMode dm;
-        display_hz = (SDL_GetCurrentDisplayMode(SDL_GetWindowDisplayIndex(win), &dm) == 0 && dm.refresh_rate > 0) ? dm.refresh_rate : 60;
-        plat_set_fps_cap(setting_int("fpscap", 60));
+        fp_display(SDL_GetCurrentDisplayMode(SDL_GetWindowDisplayIndex(win), &dm) == 0 ? dm.refresh_rate : 60);
+        fp_set_cap(setting_int("fpscap", 60));
     }
     SDL_GL_GetDrawableSize(win, &g_win_w, &g_win_h);
     LOG("GL: %s / %s / %s", glGetString(GL_VENDOR), glGetString(GL_RENDERER), glGetString(GL_VERSION));
@@ -124,18 +107,10 @@ void plat_swap(void) {
         free(b);
     }
     SDL_GL_SwapWindow(win);
-    {   /* frame rate cap: software pacing on top of the vsync interval */
-        extern int plat_vclock(void);
-        static uint64_t last;
-        struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
-        uint64_t now = (uint64_t)ts.tv_sec * 1000000ull + ts.tv_nsec / 1000;
-        uint64_t min_us = fps_cap > 0 ? 1000000ull / fps_cap - 500 : 0;   /* a little slack so vsync sets the pace */
-        if (!plat_vclock() && min_us && last && now - last < min_us) {
-            uint64_t wait = min_us - (now - last);
-            if (wait > 1500) SDL_Delay((uint32_t)(wait / 1000) - 1);
-            do { clock_gettime(CLOCK_MONOTONIC, &ts); now = (uint64_t)ts.tv_sec * 1000000ull + ts.tv_nsec / 1000; } while (now - last < min_us);
-        }
-        last = now;
+    {   /* hold the next frame back to the Frame cap */
+        uint64_t due = fp_frame_shown(real_us()), now = real_us();
+        if (due > now + 1500) SDL_Delay((uint32_t)((due - now) / 1000) - 1);
+        while (real_us() < due) {}
     }
 }
 
