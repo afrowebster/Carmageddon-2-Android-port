@@ -5,6 +5,7 @@
 #include "../c2/widescreen.h"
 #include "../c2/gamestate.h"
 
+static int fake_map; int c2_map_open(void) { return fake_map; }
 static int fake_in_race, fake_has_camera = 1;
 static float fake_aspect;
 void c2_frame_shown(void) {}
@@ -15,9 +16,9 @@ static int fails;
 #define CHECK(cond) do { if (!(cond)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); fails++; } } while (0)
 #define NEAR(a, b) (fabsf((a) - (b)) < 1e-3f)
 
-typedef struct { float x, y, oow; } V;
+typedef struct { float x, y, oow, depth; } V;
 static WsPlacement place(const V *v, int n, int perspective, int depth_test, int depth_write) {
-    WsVerts wv = { &v[0].x, &v[0].y, &v[0].oow, sizeof(V), n };
+    WsVerts wv = { &v[0].x, &v[0].y, &v[0].oow, &v[0].depth, sizeof(V), n };
     return ws_place_draw(&wv, (WsHints){ perspective, depth_test, depth_write });
 }
 /* a quad with these corners and 1/w per corner */
@@ -64,6 +65,15 @@ static void test_when_active(void) {
     ws_configure(640, 480, 16 / 9.0f);
 }
 
+static void test_large_map(void) {
+    ws_configure(640, 480, 16 / 9.0f); race_frame(); CHECK(ws_active() && NEAR(fake_aspect, 854 / 480.0f));
+    /* the player opens it: from the next picture on 4:3, the 2D layer as one piece in the middle */
+    fake_map = 1; ws_frame_begin();
+    CHECK(!ws_active() && NEAR(fake_aspect, 640 / 480.0f));
+    WsCopy c[2]; CHECK(ws_layer_copies(0, 479, c) == 1 && c[0].sx1 == 640 && NEAR(c[0].dx0, 107) && NEAR(c[0].dx1, 747));
+    race_frame(); CHECK(!ws_active());
+    fake_map = 0; race_frame(); CHECK(ws_active() && NEAR(fake_aspect, 854 / 480.0f));
+}
 static void test_draw_kinds(void) {
     ws_configure(640, 480, 16 / 9.0f);
     race_frame();
@@ -91,6 +101,30 @@ static void test_draw_kinds(void) {
     quad(q, 100, 300, 140, 310, 0.2f, 0.2f, 0.3f, 0.3f);
     p = place(q, 4, 0, 1, 0);
     CHECK(NEAR(p.x_scale, k));
+    /* repulse ray: no hint, 1/w unset, but a depth that varies: stretched */
+    quad(q, 160, 230, 270, 330, 2.5e-29f, 0.49f, 2.5e-29f, 2.5e-29f);
+    q[0].depth = 0.9535f; q[1].depth = 0.9607f; q[2].depth = 0.956f; q[3].depth = 0.958f;
+    p = place(q, 4, 0, 1, 0);
+    CHECK(NEAR(p.x_scale, k) && NEAR(p.x_offset, off));
+    /* HUD pieces with 1/w unset: one depth, or rounding noise at the front: kept */
+    for (int i = 0; i < 4; i++) q[i].depth = 0.249996f;
+    CHECK(place(q, 4, 0, 1, 0).x_scale == 1);
+    for (int i = 0; i < 4; i++) q[i].depth = i * 6e-8f;
+    CHECK(place(q, 4, 0, 1, 0).x_scale == 1);
+    /* a splinter: opaque, 1/w unset at some corners, depth varies: stretched like the car it flies off */
+    quad(q, 331, 268, 333, 271, 0, 0.676f, 1.4e-37f, 0.676f);
+    q[0].depth = 0.961054f; q[1].depth = 0.961077f; q[2].depth = 0.96106f; q[3].depth = 0.96107f;
+    p = place(q, 4, 1, 1, 1);
+    CHECK(NEAR(p.x_scale, k) && NEAR(p.x_offset, off) && !p.backdrop);
+    /* a sprite facing the camera: a real 1/w, the same at every corner: stretched */
+    quad(q, 300, 200, 340, 240, 0.2f, 0.2f, 0.2f, 0.2f);
+    for (int i = 0; i < 4; i++) q[i].depth = 0.8f;
+    CHECK(NEAR(place(q, 4, 0, 1, 0).x_scale, k));
+    /* the opponent's condition bar: opaque, one depth, 1/w unset: kept */
+    quad(q, 108, 460, 208, 467, 0, 1.4e-37f, 0, 1.4e-37f);
+    for (int i = 0; i < 4; i++) q[i].depth = 0.249996f;
+    CHECK(place(q, 4, 1, 1, 1).x_scale == 1);
+    for (int i = 0; i < 4; i++) q[i].depth = 0;
     /* HUD piece with w = 1 everywhere, depth-tested: kept */
     quad(q, 100, 300, 140, 310, 1, 1, 1, 1);
     p = place(q, 4, 0, 1, 0);
@@ -205,6 +239,7 @@ int main(void) {
     test_unconfigured();
     test_target_width();
     test_when_active();
+    test_large_map();
     test_draw_kinds();
     test_backdrop_fit();
     test_held_power_up();

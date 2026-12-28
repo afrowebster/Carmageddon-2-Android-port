@@ -7,12 +7,14 @@
 #define ZONE 1.25f               /* touch zone radius / drawn radius */
 #define FAN_TIMEOUT 3000         /* ms the fan stays open untouched */
 #define FAN_BUY_CLOSE 400        /* ms after tapping a fan item */
+#define TAP_MS 500               /* a tap on the map: let go within this time, ... */
+#define TAP_MOVE 0.05f           /* ... this near to where it went down */
 
 enum { HOLD, COIN, FAN_ITEM };
 static int kind(int b) { return b == RS_COIN ? COIN : b >= RS_ARMOUR ? FAN_ITEM : HOLD; }
 static int race_only(int b) { return b != RS_PAUSE; }
 
-typedef struct { int64_t id; int active, btn, btn2, mouse; } Finger;   /* btn2: chord partner */
+typedef struct { int64_t id; int active, btn, btn2, mouse, map; float x0, y0; uint32_t t0; } Finger;   /* btn2: chord partner; map: went down on the map at x0, y0, t0 */
 static Finger fingers[NF];
 static int held[RS_NBUTTONS];
 static TcOut out;
@@ -74,7 +76,7 @@ void tc_gamepad(int active) {
 }
 
 static void down(Finger *f, float x, float y, float nx, float ny, int race, uint32_t now) {
-    f->btn = -1; f->btn2 = -1; f->mouse = 0;
+    f->btn = -1; f->btn2 = -1; f->mouse = 0; f->map = 0;
     if (pad_mode) {
         tc_gamepad(0);
         if (race) return;               /* In race the first touch only brings the buttons back */
@@ -90,11 +92,14 @@ static void down(Finger *f, float x, float y, float nx, float ny, int race, uint
         return;
     }
     if (f->btn >= 0) { press(f->btn, 1); set_chord(f, chord_of(f->btn, x, y)); return; }
+    r = &scr.map;
+    if (race && x >= r->x0 && x < r->x1 && y >= r->y0 && y < r->y1) { f->map = 1; f->x0 = x; f->y0 = y; f->t0 = now; return; }
     if (!race && out.mouse(nx, ny, TC_MOUSE_DOWN)) f->mouse = 1;   /* menus: the touch is the mouse */
 }
 
 static void move(Finger *f, float x, float y, float nx, float ny, int race) {
     if (f->mouse) { out.mouse(nx, ny, TC_MOUSE_MOVE); return; }
+    if (f->map && fabsf(x - f->x0) + fabsf(y - f->y0) > TAP_MOVE) f->map = 0;    /* a slide, not a tap */
     int b = hit(x, y, race);
     if (f->btn == RS_COIN) {            /* slid off the coin: highlight the fan item under the finger */
         fan_hover = (b >= 0 && kind(b) == FAN_ITEM) ? b : -1;
@@ -116,8 +121,10 @@ static void move(Finger *f, float x, float y, float nx, float ny, int race) {
     else set_chord(f, chord_of(f->btn, x, y));
 }
 
-static void up(Finger *f, float nx, float ny, uint32_t now) {
+static void up(Finger *f, float nx, float ny, int race, uint32_t now) {
     if (f->mouse) out.mouse(nx, ny, TC_MOUSE_UP);
+    if (f->map && race && f->btn < 0 && now - f->t0 <= TAP_MS) { out.button(RS_MAP, 1); out.button(RS_MAP, 0); }
+    f->map = 0;
     if (f->btn == RS_COIN && fan_hover >= 0) {   /* hold coin, slide, release: buy */
         press(fan_hover, 1); press(fan_hover, 0);   /* the key delivery holds a quick tap until the game polls */
         fan_open = 0;
@@ -141,7 +148,7 @@ void tc_touch(const RaceScreen *s, int type, int64_t id, float nx, float ny, int
         down(f, x, y, nx, ny, race, now);
     } else if (f) {
         if (type == TC_MOVE) move(f, x, y, nx, ny, race);
-        else up(f, nx, ny, now);
+        else up(f, nx, ny, race, now);
     }
 }
 

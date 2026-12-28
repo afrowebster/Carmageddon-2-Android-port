@@ -23,8 +23,8 @@ void ws_frame_begin(void);
 /* a 3D-scene draw has been placed since ws_frame_begin */
 int ws_scene_drawn(void);
 
-/* one draw's vertices: x and y in game pixels, oow the 1/w the game gave; stride in bytes */
-typedef struct { const float *x, *y, *oow; int stride, n; } WsVerts;
+/* one draw's vertices: x and y in game pixels, oow the 1/w the game gave, depth 0 (near) .. 1; stride in bytes */
+typedef struct { const float *x, *y, *oow, *depth; int stride, n; } WsVerts;
 typedef struct {
     int perspective;   /* the game set its perspective-correction hint */
     int depth_test, depth_write;
@@ -53,6 +53,8 @@ void ws_fit_screen(int screen_w, int screen_h, float *fx, float *fy);
    returns 0 before ws_configure */
 typedef struct { float x0, y0, x1, y1; } WsRect;
 int ws_head_up_map(int screen_w, int screen_h, WsRect *r);
+/* where the player sees a map right now: the Head-up map, or the large map while it is open */
+int ws_shown_map(int screen_w, int screen_h, WsRect *r);
 /* the same for the moved Held power-up: the whole selector strip, as wide as it gets while cycling */
 int ws_held_power_up(int screen_w, int screen_h, WsRect *r);
 

@@ -17,7 +17,7 @@
 
 
 /* each button's Game control and artwork */
-static const struct { int control, art; } BTN[RS_NBUTTONS] = {
+static const struct { int control, art; } BTN[RS_NBUTTONS + 1] = {
     [RS_LEFT]   = {GC_STEER_LEFT, TA_LEFT},         [RS_RIGHT]   = {GC_STEER_RIGHT, TA_RIGHT},
     [RS_GAS]    = {GC_ACCELERATE, TA_GAS},          [RS_BRAKE]   = {GC_BRAKE, TA_BRAKE},
     [RS_HAND]   = {GC_HANDBRAKE, TA_HAND},          [RS_USE]     = {GC_USE_POWER_UP, TA_USE},
@@ -26,6 +26,7 @@ static const struct { int control, art; } BTN[RS_NBUTTONS] = {
     [RS_PAUSE]  = {GC_PAUSE, TA_PAUSE},
     [RS_ARMOUR] = {GC_BUY_ARMOUR, TA_ARMOUR},       [RS_POWER]   = {GC_BUY_POWER, TA_POWER},
     [RS_OFFENSIVE] = {GC_BUY_OFFENSIVE, TA_OFFENSIVE},
+    [RS_MAP] = {GC_MAP, -1},        /* (not drawn) */
 };
 
 static int visible;

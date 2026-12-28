@@ -1,2 +1,19 @@
 53111f   # BRender ImageLoad: pin driver image base
 4933c1   # race loop, timer update (every race frame): marks "in a race" for the touch controls
+# Effects the game advances once per drawn frame (it ran at 25-30 fps): held to 30 steps a second (c2/gamestate.c)
+4fbeec   # FlameAnimate: next picture of a flame (inc ecx)
+<4fbe46  # FlameAnimate in the action replay: the picture's number from the replay speed (eax)
+4fbbdc   # MungeSmokeColumn: time since the last puff (eax); above 200 ms it makes one puff per frame
+4faeaa   # RenderSmoke: a lone puff's strength halved ([esi + 4])
+# ControlCar4, the player's steering: turn_speed += k * dt, curvature += turn_speed once per drawn frame, so the wheels
+# turned in proportion to the frame rate. Held to one update per 40 ms physics step (c2/gamestate.c)
+4175e2   # keys loaded into esi; the car in ecx, dt at [esp + 12]
+<417a12  # its two returns
+<417a1a
+# WrecksUpdateFunc, the wreck gallery: it forgets every frame that the button was already down, so a held button is a
+# new press each time the slide to the next car ends, and that takes 6 frames: one press moved two cars at 50 fps
+46eb9e   # start: the button's state cleared
+46ebe1   # the button's state before (0) in ecx
+46ebf2   # the button's state now in eax
+46ec72   # the slide's step per frame in edx, the time in ecx
+46f2fa   # the button's state in eax: acts on the item under the mouse

@@ -6,8 +6,16 @@
 
 /* In race: the race loop ran during the last frame shown */
 int c2_in_race(void);
+/* In race the large map fills the screen, with the race in a small window */
+int c2_map_open(void);
 /* the renderer has shown a frame; c2_in_race() now describes that frame */
 void c2_frame_shown(void);
+/* how fast the player's steering builds up. The original adds to it once per frame shown, so it depended on the
+   frame rate. 0: as at 25 frames a second, one update per physics step (what the formula is written for);
+   1: as at 60 (the original on a modern PC); 2: once per frame, unchanged (testing) */
+enum { STEER_25, STEER_60, STEER_FRAME };
+void c2_steering(int mode);
+
 /* give the race cameras this aspect (width / height), rebuilding the sky for it when it changes;
    returns whether there was a race camera to set */
 int c2_set_camera_aspect(float aspect);

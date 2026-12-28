@@ -14,7 +14,8 @@ enum {
     RS_REPAIR, RS_RECOVER,
     RS_PAUSE,
     RS_ARMOUR, RS_POWER, RS_OFFENSIVE,   /* the BUY fan */
-    RS_NBUTTONS
+    RS_NBUTTONS,
+    RS_MAP = RS_NBUTTONS             /* not a drawn button: a tap on the map */
 };
 typedef struct { float x, y, r; } RsDisc;
 
@@ -23,6 +24,7 @@ typedef struct {
     int hud_known;              /* the Widescreen view is set up; until then the HUD rects are empty
                                    (no race has started, so the buttons placed by them aren't shown) */
     WsRect head_up_map, held_power_up;
+    WsRect map;                 /* tapped to open and close the large map: the Head-up map, or the large map itself */
     RsDisc button[RS_NBUTTONS]; /* as drawn; the touch zone is a bit larger (c2/touchcontrols.h) */
     WsRect readout;             /* the Performance readout: drawn from its top-left, tapped anywhere in it */
 } RaceScreen;

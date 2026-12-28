@@ -183,6 +183,9 @@ static void setup_fbo(void) {
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, G.fw, G.fh, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    /* scaled to the screen, the edges must not blend with the opposite side */
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glBindRenderbuffer(GL_RENDERBUFFER, G.fbdepth);
     glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, G.fw, G.fh);
     glBindFramebuffer(GL_FRAMEBUFFER, G.fbo);
@@ -422,7 +425,9 @@ static void gl_time_begin(void) { if (!gl_timing++) gl_t0 = now_us(); }
 static void gl_time_end(void) { if (!--gl_timing) fs_gl_us(now_us() - gl_t0); }
 
 /* upload the recorded vertices once and issue the recorded draws */
+static void lfb_overlay(void);
 static void sink_submit(const GdDraw *cmds, int ncmds, const GdVtx *verts, int nverts) {
+    lfb_overlay();      /* what the game wrote into the frame buffer before these draws */
     gl_time_begin();
     if (!GS.valid) apply(&cmds[0].st);   /* binds the FBO, VAO and buffer */
     if (G.fog_dirty) {
@@ -536,6 +541,13 @@ static void present_(void) {
     glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof q, q);
     glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, G.fbtex);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    int bars = ws_active() ? 0 : (int)(((ws_picture_x() / G.vw * 2 - 1) * sx + 1) / 2 * dw + 0.5f);
+    if (bars > 0) {     /* the 4:3 picture in the middle: nothing old beside it */
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(0, 0, bars, dh); glClear(GL_COLOR_BUFFER_BIT);
+        glScissor(dw - bars, 0, bars, dh); glClear(GL_COLOR_BUFFER_BIT);
+        glDisable(GL_SCISSOR_TEST);
+    }
     gs_reset();
     /* a frame with plenty of depth-written triangles shows 3D (used only by the debug dumps below) */
     G.in3d = gd_take_tris_3d() > 40;
@@ -588,7 +600,7 @@ static void present_(void) {
 
 
 void glide_screenshot(const char *path) {
-    sync_gl();
+    sync_gl(); lfb_overlay();
     uint8_t *b = malloc((size_t)G.fw * G.fh * 4);
     glBindFramebuffer(GL_FRAMEBUFFER, G.fbo);
     glReadPixels(0, 0, G.fw, G.fh, GL_RGBA, GL_UNSIGNED_BYTE, b);
@@ -626,9 +638,11 @@ static void lfb_overlay(void) {
     lfb_overlay_();
     if (prof > 0 && prof_t() - t > 20) { static int n; if (n++ < 50) LOG("prof: lfb_overlay %u ms", prof_t() - t); }
 }
+/* Draw what has been written since the last time. Not at every unlock: the race's large map draws its lines with an
+   unlock for almost every pixel row, 200 a frame. So writes gather in the shadow buffer until something must see them:
+   the next draws (whatever was drawn before the writes is submitted when the game locks), a clear, a read, the swap. */
 static void lfb_overlay_(void) {
     if (!lfb_dirty) return;
-    sync_gl();
     lfb_dirty = 0;
     uint32_t *rgba = (uint32_t *)G.lfbbuf;
     /* convert the written pixels and find the rows that changed */
@@ -716,7 +730,7 @@ GAPI(grSstWinOpen, 28) {
     return 1;
 }
 GAPI(grBufferClear, 12) {
-    sync_gl();
+    sync_gl(); lfb_overlay();
     ws_frame_begin();
     float col[4]; gd_unpack_color(ARG(0), col);
     int cm, am, dm; gd_masks(&cm, &am, &dm);
@@ -842,6 +856,7 @@ GAPI(grLfbLock, 24) {
     int write = (type & 1) != 0;
     if (!write) {
         /* read: download the current image at game resolution */
+        lfb_overlay();
         uint32_t *tmp = malloc((size_t)G.fw * G.fh * 4);
         glBindFramebuffer(GL_FRAMEBUFFER, G.fbo);
         glReadPixels(0, 0, G.fw, G.fh, GL_RGBA, GL_UNSIGNED_BYTE, tmp);
@@ -863,7 +878,7 @@ GAPI(grLfbLock, 24) {
     return 1;
 }
 GAPI(grLfbUnlock, 8) {
-    if (ARG(0) & 1) { lfb_dirty = 1; lfb_locked_write = 0; gd_flush(); lfb_overlay(); }
+    if (ARG(0) & 1) { lfb_dirty = 1; lfb_locked_write = 0; }
     else {
         /* restore the sentinel so a later write lock starts transparent */
         for (int y = 0; y < G.gh; y++) for (int x = 0; x < G.gw; x++) gw16(LFB_AT(x, y), LFB_KEY);
@@ -873,6 +888,7 @@ GAPI(grLfbUnlock, 8) {
 GAPI(grLfbWriteRegion, 32) {
     uint32_t x0 = ARG(1), y0 = ARG(2), fmt = ARG(3), w = ARG(4), h = ARG(5), stride = ARG(6), data = ARG(7);
     { static int n; if (n++ < 5) LOG("grLfbWriteRegion(buf=%x %u,%u fmt=%x %ux%u stride=%u)", ARG(0), x0, y0, fmt, w, h, stride); }
+    sync_gl();
     lfb_ensure();
     for (uint32_t y = 0; y < h; y++) {
         if (y0 + y >= (uint32_t)G.gh) break;
@@ -887,12 +903,11 @@ GAPI(grLfbWriteRegion, 32) {
         }
     }
     lfb_dirty = 1;
-    gd_flush(); lfb_overlay();
     return 1;
 }
 GAPI(grLfbReadRegion, 28) {
     uint32_t x0 = ARG(1), y0 = ARG(2), w = ARG(3), h = ARG(4), stride = ARG(5), data = ARG(6);
-    sync_gl();
+    sync_gl(); lfb_overlay();
     uint32_t *tmp = malloc((size_t)G.fw * G.fh * 4);
     glBindFramebuffer(GL_FRAMEBUFFER, G.fbo);
     glReadPixels(0, 0, G.fw, G.fh, GL_RGBA, GL_UNSIGNED_BYTE, tmp);

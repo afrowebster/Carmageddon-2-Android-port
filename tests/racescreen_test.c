@@ -6,6 +6,7 @@
 #include "../c2/gamestate.h"
 
 void c2_frame_shown(void) {}
+int c2_map_open(void) { return 0; }
 int c2_in_race(void) { return 1; }
 int c2_set_camera_aspect(float a) { (void)a; return 1; }
 

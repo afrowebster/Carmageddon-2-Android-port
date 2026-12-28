@@ -39,18 +39,26 @@ int ws_configure(int game_w, int game_h, float asp) {
 }
 float ws_picture_x(void) { return xoff; }
 
+/* the large map is a 4:3 picture, the race in its small window too */
+static void large_map(void) {
+    if (!c2_in_race() || !c2_map_open()) return;
+    active = 0;
+    c2_set_camera_aspect((float)gw / gh);
+}
 /* only In race (menus, the pause screen and the post-race Wrecks gallery also draw 3D, and have their
    own 2D layer content), and only once the race cameras are widened */
 void ws_frame_shown(void) {
     c2_frame_shown();
-    active = wide_k > 1.001f && c2_in_race() && c2_set_camera_aspect((float)gw / gh * wide_k);
+    active = wide_k > 1.001f && c2_in_race() && !c2_map_open() && c2_set_camera_aspect((float)gw / gh * wide_k);
+    large_map();
 }
 int ws_active(void) { return active; }
-void ws_frame_begin(void) { scene = 0; bx0 = 1e9f; bx1 = -1e9f; }
+void ws_frame_begin(void) { large_map(); scene = 0; bx0 = 1e9f; bx1 = -1e9f; }
 int ws_scene_drawn(void) { return scene; }
 
 #define VX(v, i) (*(const float *)((const char *)(v)->x + (i) * (v)->stride))
 #define VY(v, i) (*(const float *)((const char *)(v)->y + (i) * (v)->stride))
+#define VD(v, i) (*(const float *)((const char *)(v)->depth + (i) * (v)->stride))
 #define VW(v, i) (*(const float *)((const char *)(v)->oow + (i) * (v)->stride))
 
 enum { KEEP, STRETCH, BACKDROP };
@@ -68,6 +76,15 @@ static int kind_of(const WsVerts *v, WsHints h) {
         float w0 = 1e9f, w1 = -1e9f; int ok = 1;
         for (int i = 0; i < n; i++) { float w = VW(v, i); if (!REAL_OOW(w)) { ok = 0; break; } if (w < w0) w0 = w; if (w > w1) w1 = w; }
         if (ok && w1 - w0 > 1e-5f) return STRETCH;
+        /* what is left tells itself apart by its depth. HUD pieces have one depth for all corners, or 0, and
+           1/w 1 or unset. World draws without perspective correction (the repulse and electro ray arcs, the
+           splinters off a car) also leave 1/w unset, but their depth varies; a sprite that faces the camera
+           has one depth but a real 1/w */
+        if (scene) {
+            float d0 = 1e9f, d1 = -1e9f;
+            for (int i = 0; i < n; i++) { float d = VD(v, i); if (d < d0) d0 = d; if (d > d1) d1 = d; }
+            if (d0 > 1e-3f && (d1 - d0 > 1e-5f || (ok && w0 != 1.0f))) return STRETCH;
+        }
     }
     return KEEP;
 }
@@ -151,6 +168,13 @@ int ws_head_up_map(int sw, int sh, WsRect *r) {
     if (!vw || sw <= 0 || sh <= 0) return 0;
     *r = target_to_screen(sw, sh, HUD_MARGIN, HUD_MARGIN,
                           HUD_MARGIN + (MAP_X1 - MAP_X0) * MAP_SCALE, HUD_MARGIN + (MAP_Y1 - MAP_Y0) * MAP_SCALE);
+    return 1;
+}
+
+int ws_shown_map(int sw, int sh, WsRect *r) {
+    if (!c2_map_open()) return ws_head_up_map(sw, sh, r);
+    if (!vw || sw <= 0 || sh <= 0) return 0;
+    *r = target_to_screen(sw, sh, xoff, 0, xoff + gw, gh);      /* the 4:3 picture */
     return 1;
 }
 

@@ -6,13 +6,14 @@
  *  - In race: the Race screen's buttons (c2/racescreen.h) hold the game's keys; a finger can slide
  *    between steering buttons, gas + use power-up and gas + handbrake form chords where their touch
  *    zones meet, and the BUY coin fans out Armour / Power / Offensive (slide and release, or tap then tap)
+ *  - a tap on the Head-up map opens the large map, a tap on the large map closes it
  *  - hidden while a game controller is in use, back on the next touch
  *  - three fingers toggle the performance readout; tapping the readout asks for the next frame cap */
 #include <stdint.h>
 #include "racescreen.h"
 
 typedef struct {
-    void (*button)(int b, int down);   /* a button's game key goes down (1) or up (0) */
+    void (*button)(int b, int down);   /* a button's (or RS_MAP's) game key goes down (1) or up (0) */
     /* menus: the pointer at a point of the screen (fractions 0..1); returns 0 if that is outside the
        game picture (nothing was sent) */
     int (*mouse)(float nx, float ny, int phase);

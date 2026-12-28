@@ -10,6 +10,8 @@ int race_screen(int w, int h, RaceScreen *s) {
     s->hud_known = ws_head_up_map(w, h, &s->head_up_map) && ws_held_power_up(w, h, &s->held_power_up);
     if (!s->hud_known) s->head_up_map = s->held_power_up = (WsRect){ 0, 0, 0, 0 };
 
+    if (!s->hud_known || !ws_shown_map(w, h, &s->map)) s->map = (WsRect){ 0, 0, 0, 0 };
+
     /* left: steering */
     b[RS_LEFT]  = (RsDisc){ 0.17f, 0.80f, 0.13f };
     b[RS_RIGHT] = (RsDisc){ 0.47f, 0.80f, 0.13f };

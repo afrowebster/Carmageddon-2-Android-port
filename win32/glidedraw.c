@@ -90,7 +90,7 @@ void gd_flush(void) {
     GdDraw *d = &draws[ndraws];
     d->st = st;
     {   /* where the Widescreen view puts this draw */
-        WsVerts wv = { &v[0].x, &v[0].y, &v[0].rawoow, sizeof(GdVtx), nv };
+        WsVerts wv = { &v[0].x, &v[0].y, &v[0].rawoow, &v[0].d, sizeof(GdVtx), nv };
         WsPlacement p = ws_place_draw(&wv, (WsHints){ (S.stw_hint & 4) != 0, S.depth_mode != 0, S.depth_mask != 0 });
         d->st.xf[0] = p.x_scale; d->st.xf[1] = p.x_offset;
         if (p.y_shift) for (int i = 0; i < nv; i++) v[i].y += p.y_shift;

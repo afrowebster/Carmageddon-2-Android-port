@@ -9,6 +9,7 @@
 
 static int fake_in_race;
 void c2_frame_shown(void) {}
+int c2_map_open(void) { return 0; }
 int c2_in_race(void) { return fake_in_race; }
 int c2_set_camera_aspect(float a) { (void)a; return 1; }
 

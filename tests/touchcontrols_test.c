@@ -7,6 +7,7 @@
 #include "../c2/gamestate.h"
 
 void c2_frame_shown(void) {}
+static int map_open; int c2_map_open(void) { return map_open; }
 int c2_in_race(void) { return 1; }
 int c2_set_camera_aspect(float a) { (void)a; return 1; }
 
@@ -14,7 +15,7 @@ static int fails;
 #define CHECK(cond) do { if (!(cond)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); fails++; } } while (0)
 
 /* the fakes: which keys are down, how many times each went down, the mouse, readout taps */
-static int down[RS_NBUTTONS], presses[RS_NBUTTONS], mouse_events, mouse_last = -1, taps;
+static int down[RS_NBUTTONS + 1], presses[RS_NBUTTONS + 1], mouse_events, mouse_last = -1, taps;
 static void key(int b, int d) { CHECK(down[b] != d); down[b] = d; presses[b] += d; }
 static int mouse(float nx, float ny, int phase) { (void)nx; (void)ny; mouse_events++; mouse_last = phase; return 1; }
 static void tap(void) { taps++; }
@@ -184,6 +185,25 @@ static void test_readout(void) {
     at(TC_UP, 1, rx, ry);
 }
 
+static void test_map_tap(void) {
+    reset(0);
+    float x = (scr.map.x0 + scr.map.x1) / 2, y = (scr.map.y0 + scr.map.y1) / 2;
+    CHECK(scr.map.x1 < 0.5f && y < 0.3f);               /* the Head-up map, top left */
+    at(TC_DOWN, 1, x, y); CHECK(presses[RS_MAP] == 0);  /* on letting go */
+    now += 120; at(TC_UP, 1, x, y); CHECK(presses[RS_MAP] == 1 && !down[RS_MAP] && mouse_events == 0);
+    at(TC_DOWN, 1, x, y); now += 900; at(TC_UP, 1, x, y); CHECK(presses[RS_MAP] == 1);                          /* resting there */
+    at(TC_DOWN, 1, x, y); at(TC_MOVE, 1, x + 0.1f, y); at(TC_UP, 1, x + 0.1f, y); CHECK(presses[RS_MAP] == 1);  /* sliding */
+    at(TC_DOWN, 1, 1.0f, 0.5f); at(TC_UP, 1, 1.0f, 0.5f); CHECK(presses[RS_MAP] == 1);                          /* elsewhere */
+    race = 0; at(TC_DOWN, 1, x, y); at(TC_UP, 1, x, y); CHECK(presses[RS_MAP] == 1 && mouse_events == 2); race = 1;
+    /* the large map: a tap on it closes it, the buttons over it keep working */
+    map_open = 1; race_screen(1920, 1080, &scr);
+    at(TC_DOWN, 1, 0.9f, 0.5f); now += 100; at(TC_UP, 1, 0.9f, 0.5f); CHECK(presses[RS_MAP] == 2);
+    on(TC_DOWN, 1, RS_NEXT); CHECK(down[RS_NEXT]); on(TC_UP, 1, RS_NEXT); CHECK(presses[RS_MAP] == 2);
+    map_open = 0; race_screen(1920, 1080, &scr);
+    /* hidden for a controller: the first touch only brings the buttons back */
+    tc_gamepad(1); at(TC_DOWN, 1, x, y); at(TC_UP, 1, x, y); CHECK(presses[RS_MAP] == 2 && !tc_hidden());
+}
+
 int main(void) {
     ws_configure(640, 480, 16 / 9.0f);
     race_screen(1920, 1080, &scr);
@@ -198,6 +218,7 @@ int main(void) {
     test_buy_fan();
     test_gamepad_hides();
     test_readout();
+    test_map_tap();
     if (fails) { printf("touchcontrols: %d failed\n", fails); return 1; }
     printf("touchcontrols: all passed\n");
     return 0;
