@@ -80,8 +80,19 @@ jobs:
           echo "008efe5011476ccc4aae17c3e22038b5a1bc5c7aad2b9d4d869537bf3874d21f  innoextract-$INNOEXTRACT_VERSION-linux.tar.xz" | sha256sum -c
           tar -xJf "innoextract-$INNOEXTRACT_VERSION-linux.tar.xz"
           mkdir -p extra/innoextract && cp "innoextract-$INNOEXTRACT_VERSION-linux/bin/amd64/innoextract" "innoextract-$INNOEXTRACT_VERSION-linux/README" extra/innoextract/
-      - name: innoextract (macOS)
-        if: runner.os == 'macOS'
+      # Homebrew has no Intel build of boost any more and would compile all of it (over half an hour):
+      # take the same innoextract 1.9 with its libraries from our own v3.0.1 release
+      - name: innoextract (macOS x64)
+        if: matrix.name == 'macos-x64'
+        run: |
+          F=carma2-apk-builder-3.0.1-macos-x64-light.tar.xz
+          curl -sfLO "https://github.com/$GITHUB_REPOSITORY/releases/download/v3.0.1/$F"
+          echo "c1809b4d326109b77d6876139bbc102ff169803c0f4693b38ce22ea9f436e073  $F" | shasum -a 256 -c
+          mkdir -p old extra && tar -xJf "$F" -C old carma2-apk-builder/innoextract
+          cp -r old/carma2-apk-builder/innoextract extra/
+          extra/innoextract/innoextract --version
+      - name: innoextract (macOS arm64)
+        if: matrix.name == 'macos-arm64'
         run: |
           brew install innoextract dylibbundler
           mkdir -p extra/innoextract/libs
