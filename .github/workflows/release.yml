@@ -71,7 +71,7 @@ jobs:
         run: |
           curl -sfLO "https://constexpr.org/innoextract/files/innoextract-$INNOEXTRACT_VERSION-windows.zip"
           echo "6989342c9b026a00a72a38f23b62a8e6a22cc5de69805cf47d68ac2fec993065  innoextract-$INNOEXTRACT_VERSION-windows.zip" | sha256sum -c
-          mkdir -p ie && unzip -q "innoextract-$INNOEXTRACT_VERSION-windows.zip" -d ie
+          7z x -bd -oie "innoextract-$INNOEXTRACT_VERSION-windows.zip" > /dev/null
           mkdir -p extra/innoextract && cp ie/innoextract.exe ie/README.txt extra/innoextract/ && cp -r ie/license extra/innoextract/
       - name: innoextract (Linux)
         if: runner.os == 'Linux'
