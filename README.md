@@ -74,12 +74,18 @@ Both check that `CARMA2_HW.EXE` and `3dfx_win.bdd` are the tested GOG files (SHA
   cropping; the sky is rebuilt by the game for the wider view, skid marks, sparks and smoke are drawn
   across the full width. The HUD stays centred; the head-up map sits in the top-left corner at twice its
   size, and the held power-up / power-up selector moves to the left edge, clear of the touch controls.
-  Menus, the pause screen, the wrecks gallery and videos are shown in 4:3.
+  Menus, the pause screen, the wrecks gallery, the large map and videos are shown in 4:3.
 * **High resolution**: the game renders at 640×480 originally; here the 3D scene is rendered at a multiple
   of it to match the screen (e.g. 2136×960 on a 1080p-class phone).
-* **Frame-rate independent game logic**: the original counts every frame as at least 10 ms, so above
-  100 fps physics, AI and the race timer run too fast (1.2× at 120 fps, 2.4× at 240). This is patched
-  (`tools/patches.txt`), so the game plays the same at any frame rate.
+* **Frame-rate independent**: several things in the original depend on the frame rate. They behave the same at
+  any frame rate here:
+  * *game speed*: every frame counts as at least 10 ms, so above 100 fps physics, AI and the race timer ran too
+    fast (1.2× at 120 fps, 2.4× at 240); patched (`tools/patches.txt`)
+  * *steering*: the wheels turn a little further with every frame drawn, so they turned about twice as fast at
+    50–60 fps as at 25. Updated once per 40 ms physics step, which is what the original does at 25 fps: a scripted
+    drive is bit-identical to it at 25, 50 and 100 fps
+  * *flames and smoke* of burning cars advance with every frame drawn; held to 30 steps a second
+  * *wreck gallery*: a held button counted again after every slide, so one press moved one or two cars; now one
 * **Selectable frame rate cap** (30 / 60 / 120 / unlimited), see below.
 * **Videos recoded** to a simple lossless format and played by a built-in player: every frame is decoded
   (the original Smacker player could skip frames on slow devices and corrupt the picture) and the picture
@@ -87,6 +93,8 @@ Both check that `CARMA2_HW.EXE` and `3dfx_win.bdd` are the tested GOG files (SHA
 * **CD music** is played from the GOG release's Ogg tracks.
 * **Game controllers** (Android and desktop) and **touch controls** (Android) in a style matching the race HUD,
   with the in-race upgrade buying on a fan-out button; the touch controls hide while a controller is in use.
+* **Large map**: the game unlocks the frame buffer about 200 times a frame while drawing the map's lines; that is
+  drawn once per frame here, so opening the map no longer slows the game down.
 * **Mobile GPU friendly renderer**: draws are batched and submitted together, with a state cache and a
   shader variant without `discard`, so tile-based phone GPUs don't stall (a Pixel 10 Pro XL runs races
   at 120+ fps unlocked).
@@ -106,7 +114,7 @@ Both check that `CARMA2_HW.EXE` and `3dfx_win.bdd` are the tested GOG files (SHA
 
 The cap is matched to the display: the app picks a vsync interval that divides the screen's refresh rate
 (on a 120 Hz screen: 30 → every 4th refresh, 60 → every 2nd, 120 → every refresh) and keeps a software
-limiter as a backstop. Thanks to the frame-time patch the game behaves the same with every setting.
+limiter as a backstop. The game behaves the same with every setting.
 
 **How to change it**
 
@@ -155,7 +163,7 @@ The Android **Back** button is Esc.
 | left stick | steer |
 | right trigger / left trigger | accelerate / brake and reverse |
 | D-pad | arrow keys (menus; camera in a race) |
-| A | Enter |
+| A | Enter (in a race: the action replay) |
 | B, Start | Esc |
 | X | handbrake |
 | Y | repair |
@@ -191,8 +199,9 @@ the APK in pure Python (APK Signature Scheme v2).
   x87 FPU (with exact 64-bit integer loads/stores) and routes indirect calls through a dispatch table.
   `tools/patches.txt` holds byte patches applied before lifting, `tools/hooks*.txt` call into
   `c2/gamestate.c` at given addresses.
-* `c2/` — the game state the port reads and changes at run time (whether the game is in a race, the
-  hooks, the race cameras' aspect); `GLOSSARY.md` names the game concepts. `make test` runs its tests.
+* `c2/` — what the port knows about the game, in small modules tested with `make test`: `gamestate.c` (whether the
+  game is in a race, the hooks, the race cameras, steering and effect rates), `widescreen.c`, `racescreen.c`,
+  `touchcontrols.c` and `gamecontrols.c`. `GLOSSARY.md` names the game concepts.
 * `runtime/` — guest memory (a 4 GB reserved region; guest pointers are 32-bit offsets), PE loader,
   dispatch, FPU helpers, guest heap; `game_glue.c` is the entry point of `libgame.so`.
 * `win32/` — the parts of Windows the game uses: files, heap, threads, windows and messages, DirectSound
