@@ -32,6 +32,7 @@ uint32_t gheap_top(void);
 #define WRECKS_TO_SLIDE     0x688b00u   /* how far it still has to slide */
 #define WRECKS_ITEM         0x688770u   /* the item under the mouse; 3, 4: the arrows */
 #define COLUMN_PUFF_MS      200         /* above it, a smoke column makes a puff every frame */
+#define RACE_FINISHED       0x74d62cu   /* the race is decided */
 #define MAP_VIEW            0x75b9a4u   /* 1: the head-up map, 2: the large map */
 #define FRAME_PERIOD        0x74d3e4u   /* the last frame's length, ms */
 #define BDD_BASE         0x10000000u /* where the 3dfx driver (3dfx_win.bdd) was lifted */
@@ -51,6 +52,7 @@ static int in_race;
 
 int c2_in_race(void) { return in_race; }
 int c2_map_open(void) { return gr32(MAP_VIEW) == 2; }
+int c2_race_over(void) { return gr32(RACE_FINISHED) != 0; }
 
 /* The game was made for 25 to 30 frames a second and advances a few effects by one step per frame shown: the
    pictures of flames, the puffs of burning cars' smoke columns, the fading of a lone puff. They take a step in

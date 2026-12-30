@@ -15,7 +15,8 @@ enum {
     RS_PAUSE,
     RS_ARMOUR, RS_POWER, RS_OFFENSIVE,   /* the BUY fan */
     RS_NBUTTONS,
-    RS_MAP = RS_NBUTTONS             /* not a drawn button: a tap on the map */
+    RS_MAP = RS_NBUTTONS,            /* not a drawn button: a tap on the map */
+    RS_SKIP                          /* nor this: a tap once the race is over */
 };
 typedef struct { float x, y, r; } RsDisc;
 

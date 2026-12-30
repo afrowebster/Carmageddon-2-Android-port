@@ -9,6 +9,7 @@
 #define FAN_BUY_CLOSE 400        /* ms after tapping a fan item */
 #define TAP_MS 500               /* a tap on the map: let go within this time, ... */
 #define TAP_MOVE 0.05f           /* ... this near to where it went down */
+#define SKIP_AFTER 1500          /* ms after the end of the race: a tap before that was still meant for driving */
 
 enum { HOLD, COIN, FAN_ITEM };
 static int kind(int b) { return b == RS_COIN ? COIN : b >= RS_ARMOUR ? FAN_ITEM : HOLD; }
@@ -22,6 +23,7 @@ static RaceScreen scr;
 static int fan_open, fan_hover = -1, fan_force;
 static uint32_t fan_until;
 static int pad_mode, readout, last_race = -1;
+static uint32_t over_since;
 
 static int passed(uint32_t now, uint32_t t) { return (int32_t)(t - now) <= 0; }
 
@@ -75,6 +77,8 @@ void tc_gamepad(int active) {
     pad_mode = active;
 }
 
+static int inside(const WsRect *r, float x, float y) { return x >= r->x0 && x < r->x1 && y >= r->y0 && y < r->y1; }
+
 static void down(Finger *f, float x, float y, float nx, float ny, int race, uint32_t now) {
     f->btn = -1; f->btn2 = -1; f->mouse = 0; f->map = 0;
     if (pad_mode) {
@@ -82,18 +86,22 @@ static void down(Finger *f, float x, float y, float nx, float ny, int race, uint
         if (race) return;               /* In race the first touch only brings the buttons back */
     }
     f->btn = hit(x, y, race);
+    int on_readout = readout && inside(&scr.readout, x, y);
+    if (race == TC_RACE_OVER && last_race == race && passed(now, over_since + SKIP_AFTER) && f->btn != RS_PAUSE && !on_readout) {
+        f->btn = -1;
+        out.button(RS_SKIP, 1); out.button(RS_SKIP, 0);     /* (held until the game polls, as for the fan) */
+        return;
+    }
     if (f->btn == RS_COIN) { fan_open = !fan_open; fan_until = now + FAN_TIMEOUT; fan_hover = -1; return; }
     if (fan_open && (f->btn < 0 || kind(f->btn) != FAN_ITEM)) fan_open = 0;   /* a touch elsewhere closes it */
     if (f->btn >= 0 && kind(f->btn) == FAN_ITEM) fan_until = now + FAN_BUY_CLOSE;   /* buy, then close */
-    const WsRect *r = &scr.readout;
-    if (readout && x >= r->x0 && x < r->x1 && y >= r->y0 && y < r->y1) {   /* tap the readout */
+    if (on_readout) {                   /* tap the readout */
         f->btn = -1;
         if (out.readout_tap) out.readout_tap();
         return;
     }
     if (f->btn >= 0) { press(f->btn, 1); set_chord(f, chord_of(f->btn, x, y)); return; }
-    r = &scr.map;
-    if (race && x >= r->x0 && x < r->x1 && y >= r->y0 && y < r->y1) { f->map = 1; f->x0 = x; f->y0 = y; f->t0 = now; return; }
+    if (race && inside(&scr.map, x, y)) { f->map = 1; f->x0 = x; f->y0 = y; f->t0 = now; return; }
     if (!race && out.mouse(nx, ny, TC_MOUSE_DOWN)) f->mouse = 1;   /* menus: the touch is the mouse */
 }
 
@@ -163,6 +171,7 @@ void tc_tick(int race, uint32_t now) {
     if (!race) fan_open = 0;
     if (fan_force && race) fan_open = 1;
     if (race != last_race) {
+        if (race == TC_RACE_OVER) over_since = now;
         if (!race) for (int i = 0; i < NF; i++)
             if (fingers[i].active && fingers[i].btn >= 0 && race_only(fingers[i].btn)) release(&fingers[i]);
         last_race = race;

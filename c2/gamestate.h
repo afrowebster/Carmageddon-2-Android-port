@@ -8,6 +8,8 @@
 int c2_in_race(void);
 /* In race the large map fills the screen, with the race in a small window */
 int c2_map_open(void);
+/* the race is decided (won, lost or left): the tally and the way back to the menus follow */
+int c2_race_over(void);
 /* the renderer has shown a frame; c2_in_race() now describes that frame */
 void c2_frame_shown(void);
 /* how fast the player's steering builds up. The original adds to it once per frame shown, so it depended on the

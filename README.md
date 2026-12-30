@@ -140,6 +140,7 @@ for the GPU / vsync.
 | right, middle | handbrake (lever) above the pedal, next power-up (cycle arrow) |
 | top right | pause (Esc), **BUY** coin |
 | on the map, top left | tap: opens the large map; tap the large map to close it |
+| anywhere but on pause, once the race is over | tap: skips the rest, the counting of the time bonus too; the bonuses are paid in full |
 
 **Gas together with use power-up or handbrake** (e.g. nitrous needs throttle): press both with two fingers,
 or put your thumb where the two buttons meet: that spot presses both.
@@ -163,7 +164,7 @@ The Android **Back** button is Esc.
 | left stick | steer |
 | right trigger / left trigger | accelerate / brake and reverse |
 | D-pad | arrow keys (menus; camera in a race) |
-| A | Enter (in a race: the action replay) |
+| A | Enter (once the race is over: skips the rest, as a tap does) |
 | B, Start | Esc |
 | X | handbrake |
 | Y | repair |

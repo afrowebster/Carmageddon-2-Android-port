@@ -17,7 +17,7 @@
 
 
 /* each button's Game control and artwork */
-static const struct { int control, art; } BTN[RS_NBUTTONS + 1] = {
+static const struct { int control, art; } BTN[RS_SKIP + 1] = {
     [RS_LEFT]   = {GC_STEER_LEFT, TA_LEFT},         [RS_RIGHT]   = {GC_STEER_RIGHT, TA_RIGHT},
     [RS_GAS]    = {GC_ACCELERATE, TA_GAS},          [RS_BRAKE]   = {GC_BRAKE, TA_BRAKE},
     [RS_HAND]   = {GC_HANDBRAKE, TA_HAND},          [RS_USE]     = {GC_USE_POWER_UP, TA_USE},
@@ -27,6 +27,7 @@ static const struct { int control, art; } BTN[RS_NBUTTONS + 1] = {
     [RS_ARMOUR] = {GC_BUY_ARMOUR, TA_ARMOUR},       [RS_POWER]   = {GC_BUY_POWER, TA_POWER},
     [RS_OFFENSIVE] = {GC_BUY_OFFENSIVE, TA_OFFENSIVE},
     [RS_MAP] = {GC_MAP, -1},        /* (not drawn) */
+    [RS_SKIP] = {GC_OK, -1},
 };
 
 static int visible;
@@ -54,6 +55,8 @@ static int mouse(float nx, float ny, int phase) {
     return 1;
 }
 
+static int race_state(void) { return !c2_in_race() ? TC_MENUS : c2_race_over() ? TC_RACE_OVER : TC_RACE; }
+
 void touch_init(void) {
 #ifdef __ANDROID__
     visible = 1;
@@ -75,12 +78,12 @@ void touch_event(SDL_Event *e) {
     update_screen();
     int type = e->type == SDL_FINGERDOWN ? TC_DOWN : e->type == SDL_FINGERMOTION ? TC_MOVE : TC_UP;
     int hidden = tc_hidden(), readout = tc_readout_shown();
-    tc_touch(&scr, type, (int64_t)e->tfinger.fingerId, e->tfinger.x, e->tfinger.y, c2_in_race(), SDL_GetTicks());
+    tc_touch(&scr, type, (int64_t)e->tfinger.fingerId, e->tfinger.x, e->tfinger.y, race_state(), SDL_GetTicks());
     if (hidden && !tc_hidden()) LOG("touch controls shown");
     if (readout != tc_readout_shown()) LOG("performance readout %s", tc_readout_shown() ? "on" : "off");
 }
 
-void touch_tick(void) { tc_tick(c2_in_race(), SDL_GetTicks()); }
+void touch_tick(void) { tc_tick(race_state(), SDL_GetTicks()); }
 void touch_sensor(const float *d) { (void)d; }
 
 /* ---------------- drawing ---------------- */

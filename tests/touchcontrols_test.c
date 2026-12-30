@@ -15,7 +15,7 @@ static int fails;
 #define CHECK(cond) do { if (!(cond)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); fails++; } } while (0)
 
 /* the fakes: which keys are down, how many times each went down, the mouse, readout taps */
-static int down[RS_NBUTTONS + 1], presses[RS_NBUTTONS + 1], mouse_events, mouse_last = -1, taps;
+static int down[RS_SKIP + 1], presses[RS_SKIP + 1], mouse_events, mouse_last = -1, taps;
 static void key(int b, int d) { CHECK(down[b] != d); down[b] = d; presses[b] += d; }
 static int mouse(float nx, float ny, int phase) { (void)nx; (void)ny; mouse_events++; mouse_last = phase; return 1; }
 static void tap(void) { taps++; }
@@ -204,6 +204,27 @@ static void test_map_tap(void) {
     tc_gamepad(1); at(TC_DOWN, 1, x, y); at(TC_UP, 1, x, y); CHECK(presses[RS_MAP] == 2 && !tc_hidden());
 }
 
+/* the race is decided: a tap skips the rest */
+static void test_skip_when_race_over(void) {
+    reset(0);
+    at(TC_DOWN, 1, 1.0f, 0.5f); at(TC_UP, 1, 1.0f, 0.5f); CHECK(presses[RS_SKIP] == 0);     /* racing: nothing */
+    on(TC_DOWN, 1, RS_GAS);
+    now += 100; race = TC_RACE_OVER; tc_tick(race, now);
+    now += 500; on(TC_DOWN, 2, RS_LEFT); CHECK(presses[RS_SKIP] == 0 && down[RS_LEFT]); on(TC_UP, 2, RS_LEFT);   /* still driving */
+    now += 5000; tc_tick(race, now); on(TC_MOVE, 1, RS_GAS); CHECK(presses[RS_SKIP] == 0);  /* gas held all the time: not a tap */
+    on(TC_UP, 1, RS_GAS); CHECK(keys_down() == 0);
+    on(TC_DOWN, 1, RS_PAUSE); CHECK(down[RS_PAUSE] && presses[RS_SKIP] == 0); on(TC_UP, 1, RS_PAUSE);
+    at(TC_DOWN, 1, 1.0f, 0.5f); CHECK(presses[RS_SKIP] == 1 && !down[RS_SKIP]); at(TC_UP, 1, 1.0f, 0.5f);
+    on(TC_DOWN, 1, RS_GAS); CHECK(presses[RS_SKIP] == 2 && !down[RS_GAS]); on(TC_UP, 1, RS_GAS);    /* on a button too */
+    CHECK(presses[RS_SKIP] == 2 && keys_down() == 0 && mouse_events == 0);
+    /* hidden controls: the first touch brings them back, the next one skips */
+    tc_gamepad(1); at(TC_DOWN, 1, 1.0f, 0.5f); at(TC_UP, 1, 1.0f, 0.5f); CHECK(presses[RS_SKIP] == 2);
+    at(TC_DOWN, 1, 1.0f, 0.5f); at(TC_UP, 1, 1.0f, 0.5f); CHECK(presses[RS_SKIP] == 3);
+    /* the next race */
+    race = TC_MENUS; tc_tick(race, now); race = TC_RACE; tc_tick(race, now); now += 9000;
+    on(TC_DOWN, 1, RS_GAS); CHECK(down[RS_GAS] && presses[RS_SKIP] == 3); on(TC_UP, 1, RS_GAS);
+}
+
 int main(void) {
     ws_configure(640, 480, 16 / 9.0f);
     race_screen(1920, 1080, &scr);
@@ -219,6 +240,7 @@ int main(void) {
     test_gamepad_hides();
     test_readout();
     test_map_tap();
+    test_skip_when_race_over();
     if (fails) { printf("touchcontrols: %d failed\n", fails); return 1; }
     printf("touchcontrols: all passed\n");
     return 0;
